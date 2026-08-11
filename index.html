@@ -1,0 +1,1062 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Çok Kiracılı SaaS'ta Veri İzolasyonu · TenantsDB Problem Analizi</title>
+<meta name="description" content="TenantsDB problem analizi: tenant_id yaklaşımının yedi belgelenmiş problemi ve çözümleri.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{
+  --ink:#122220; --muted:#4c5a57; --faint:#8a9490;
+  --paper:#fbfbf9; --card:#ffffff; --rule:#e3e7e4; --wash:#f1f4f2;
+  --teal:#0b6b5d; --teal-soft:#e3efec;
+  --hero:#0d2523; --hero-2:#123230; --mint:#2fe0b0; --mint-dim:#8fd8c6;
+  --code-bg:#0e1b19; --code-ink:#d7e4e0; --code-dim:#6d8a83; --code-str:#7fe0c0; --code-kw:#5db8a6; --code-num:#e0c98f;
+  --max:76rem; --col:47rem;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--paper);color:var(--ink);font:400 17px/1.72 Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+a{color:var(--teal);text-decoration:none;border-bottom:1px solid rgba(11,107,93,.3)}
+a:hover{border-bottom-color:var(--teal)}
+::selection{background:var(--mint);color:var(--hero)}
+.mono{font-family:'JetBrains Mono',monospace}
+
+/* ── Hero ─────────────────────────── */
+.hero{background:linear-gradient(160deg,var(--hero) 0%,var(--hero-2) 100%);color:#fff;padding:3.2rem 1.4rem 3rem;position:relative;overflow:hidden}
+.hero::after{content:"";position:absolute;right:-120px;top:-120px;width:420px;height:420px;border-radius:50%;
+  background:radial-gradient(closest-side, rgba(47,224,176,.14), transparent 70%);pointer-events:none}
+.hero-in{max-width:var(--max);margin:0 auto}
+.brand{display:block;margin-bottom:2.6rem}
+.brand-logo{height:66px;width:auto;display:block}
+.brand-sub{margin-top:.5rem;color:var(--mint-dim);font-size:.74rem;font-family:'JetBrains Mono',monospace;letter-spacing:.14em;text-transform:uppercase}
+.doc-kicker{font-family:'JetBrains Mono',monospace;font-size:.72rem;letter-spacing:.22em;text-transform:uppercase;color:var(--mint);margin:0 0 1rem}
+h1.doc-title{font-size:clamp(1.7rem,4.4vw,2.85rem);line-height:1.14;font-weight:800;letter-spacing:-.025em;margin:0;max-width:24ch}
+.doc-sub{color:#b9cdc8;max-width:52ch;margin:1.1rem 0 0;font-size:1.02rem;line-height:1.6}
+.doc-meta{display:flex;flex-wrap:wrap;gap:.5rem 1.6rem;margin-top:2rem;font-family:'JetBrains Mono',monospace;font-size:.74rem;color:var(--mint-dim);letter-spacing:.04em}
+.doc-meta b{color:#fff;font-weight:500}
+
+/* ── Layout ───────────────────────── */
+.wrap{max-width:var(--max);margin:0 auto;padding:0 1.4rem}
+.col{max-width:var(--col)}
+main{padding-bottom:4rem}
+@media(min-width:1180px){
+  main.wrap{display:grid;grid-template-columns:17rem minmax(0,1fr);gap:0 3.2rem;align-items:start}
+  nav.toc{position:sticky;top:1.2rem;margin:2rem 0 0;max-height:calc(100vh - 2.4rem);overflow:auto;padding:1.2rem 1.3rem;box-shadow:none}
+  nav.toc .toc-grid{grid-template-columns:1fr;gap:0}
+  nav.toc a{font-size:.84rem;padding:.2rem 0}
+  nav.toc a.sub{font-size:.8rem}
+  .content{min-width:0}
+}
+.toc-fab{position:fixed;right:1rem;bottom:1rem;z-index:80;background:var(--hero);color:var(--mint);border:1px solid rgba(47,224,176,.35);border-radius:999px;padding:.6rem 1rem;font:600 .8rem Inter,sans-serif;box-shadow:0 8px 24px rgba(13,37,35,.25);cursor:pointer}
+.toc-fab:hover{color:#fff}
+@media(min-width:1180px){.toc-fab{display:none}}
+@media(max-width:1179px){
+  nav.toc{position:fixed;top:0;left:0;bottom:0;width:min(85vw,21rem);margin:0;border-radius:0 16px 16px 0;transform:translateX(-105%);transition:transform .25s ease;z-index:70;overflow:auto;box-shadow:0 0 50px rgba(13,37,35,.35)}
+  body.toc-open nav.toc{transform:none}
+  .backdrop{position:fixed;inset:0;background:rgba(13,37,35,.45);opacity:0;pointer-events:none;transition:opacity .2s;z-index:65}
+  body.toc-open .backdrop{opacity:1;pointer-events:auto}
+}
+@media print{.toc-fab,.backdrop{display:none}}
+
+/* ── TOC ──────────────────────────── */
+.toc{background:var(--card);border:1px solid var(--rule);border-radius:14px;padding:1.6rem 1.7rem;margin:-1.6rem 0 3.2rem;position:relative;box-shadow:0 10px 30px rgba(13,37,35,.06)}
+.toc-brand{display:none}
+@media(max-width:1179px){.toc-brand{display:block;background:linear-gradient(160deg,var(--hero),var(--hero-2));margin:-1.6rem -1.7rem 1.2rem;padding:1.1rem 1.4rem}.toc-brand img{height:36px;width:auto;display:block}}
+.toc h2{margin:.1rem 0 1rem;font-size:.76rem;letter-spacing:.2em;text-transform:uppercase;color:var(--faint);font-family:'JetBrains Mono',monospace;font-weight:500}
+.toc-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(15rem,1fr));gap:0 2.2rem}
+.toc a{display:flex;gap:.6rem;padding:.28rem 0;border:0;color:var(--ink);font-size:.92rem;line-height:1.4}
+.toc a:hover{color:var(--teal)}
+.toc a .n{font-family:'JetBrains Mono',monospace;font-size:.78rem;color:var(--faint);min-width:2.2rem;padding-top:.12rem}
+.toc a.lvl2{padding-left:0}
+.toc a.sub{font-size:.86rem;color:var(--muted)}
+.toc-part{margin-top:.9rem;font-weight:700;font-size:.8rem;color:var(--teal);letter-spacing:.02em}
+
+/* ── Sections & headings ──────────── */
+section{scroll-margin-top:1.4rem}
+.part-head{margin:4.2rem 0 2.2rem;padding-top:2.4rem;border-top:2px solid var(--ink)}
+.part-head .k{font-family:'JetBrains Mono',monospace;font-size:.72rem;letter-spacing:.24em;text-transform:uppercase;color:var(--teal)}
+.part-head h2{font-size:clamp(1.5rem,3vw,2.1rem);font-weight:800;letter-spacing:-.02em;margin:.4rem 0 0;line-height:1.15}
+h3.sec{display:flex;align-items:baseline;gap:.7rem;font-size:1.32rem;font-weight:700;letter-spacing:-.015em;margin:3rem 0 1rem;line-height:1.25}
+h3.sec .n{font-family:'JetBrains Mono',monospace;font-weight:500;font-size:.9rem;color:var(--teal)}
+h4.sub{font-size:1.05rem;font-weight:700;margin:2.2rem 0 .7rem}
+.anchor-btn{flex:none;opacity:.45;margin-left:.1rem;border:0;background:none;cursor:pointer;color:var(--faint);padding:.15rem;border-radius:6px;transition:opacity .15s}
+h3.sec:hover .anchor-btn,h4.sub:hover .anchor-btn,.part-head h2:hover .anchor-btn{opacity:1}
+.anchor-btn:hover{color:var(--teal);background:var(--teal-soft)}
+.anchor-btn svg{width:15px;height:15px;display:block}
+.anchor-btn.done{color:var(--teal);opacity:1}
+p{margin:0 0 1.05rem}
+.lead{font-size:1.06rem}
+strong{font-weight:650}
+
+/* Problem spine */
+.problem{border-left:3px solid var(--teal);padding-left:1.35rem;margin:2.6rem 0 0}
+.problem .tag{font-family:'JetBrains Mono',monospace;font-size:.7rem;letter-spacing:.2em;text-transform:uppercase;color:var(--teal);display:block;margin-bottom:.2rem}
+
+/* Glance list */
+.glance{list-style:none;margin:1.2rem 0 1.6rem;padding:0;display:grid;gap:.45rem}
+.glance li{display:flex;gap:.8rem;background:var(--card);border:1px solid var(--rule);border-radius:10px;padding:.6rem .9rem;font-size:.93rem;line-height:1.5}
+.glance .n{font-family:'JetBrains Mono',monospace;color:var(--teal);font-weight:700;min-width:1.1rem}
+.glance a{border:0;color:inherit}
+.glance a:hover{color:var(--teal)}
+
+/* Figures */
+figure{margin:1.8rem 0 2rem;background:var(--card);border:1px solid var(--rule);border-radius:14px;padding:1.2rem 1.2rem .9rem;box-shadow:0 6px 18px rgba(13,37,35,.04)}
+figure{overflow-x:auto}
+figure svg{width:100%;min-width:640px;height:auto;display:block}
+figcaption{font-size:.82rem;color:var(--muted);margin-top:.7rem;padding-top:.6rem;border-top:1px dashed var(--rule)}
+figcaption .fn{font-family:'JetBrains Mono',monospace;color:var(--teal);font-size:.72rem;letter-spacing:.12em;margin-right:.5rem}
+
+/* Video */
+.vid{margin:1.8rem 0 2rem;background:var(--card);border:1px solid var(--rule);border-radius:14px;padding:1.2rem 1.2rem .9rem;box-shadow:0 6px 18px rgba(13,37,35,.04)}
+.vid video{width:100%;height:auto;display:block;border-radius:10px;background:var(--code-bg)}
+.vid figcaption{font-size:.82rem;color:var(--muted);margin-top:.7rem;padding-top:.6rem;border-top:1px dashed var(--rule)}
+.vid figcaption .fn{font-family:'JetBrains Mono',monospace;color:var(--teal);font-size:.72rem;letter-spacing:.12em;margin-right:.5rem}
+@media print{.vid video{display:none}.vid::after{content:"Video: tenant geri dönüşü, canlı kayıt. Web sürümünde izlenebilir.";font-size:.85rem;color:var(--muted)}}
+
+/* Diagram text defaults */
+.dg{font-family:'JetBrains Mono',monospace}
+
+/* Code */
+.codewrap{position:relative;margin:1.4rem 0 1.6rem}
+.codewrap .lang{position:absolute;top:.55rem;left:.9rem;font-family:'JetBrains Mono',monospace;font-size:.66rem;letter-spacing:.18em;text-transform:uppercase;color:var(--code-dim)}
+.copy-btn{position:absolute;top:.45rem;right:.55rem;border:1px solid rgba(215,228,224,.18);background:rgba(255,255,255,.04);color:var(--code-dim);font:500 .68rem/1 'JetBrains Mono',monospace;letter-spacing:.08em;padding:.38rem .6rem;border-radius:7px;cursor:pointer}
+.copy-btn:hover{color:var(--mint);border-color:rgba(47,224,176,.4)}
+pre{margin:0;background:var(--code-bg);color:var(--code-ink);border-radius:12px;padding:2.2rem 1.1rem 1.1rem;overflow:auto;font:400 .82rem/1.62 'JetBrains Mono',monospace;tab-size:4}
+code .c{color:var(--code-dim);font-style:italic}
+code .s{color:var(--code-str)}
+code .k{color:var(--code-kw);font-weight:500}
+code .f{color:#a8d8ec}
+p code,li code,td code{font-family:'JetBrains Mono',monospace;font-size:.84em;background:var(--wash);border:1px solid var(--rule);border-radius:5px;padding:.06em .34em}
+
+/* Tables */
+.tbl{width:100%;border-collapse:collapse;margin:1.2rem 0 1.8rem;font-size:.92rem;background:var(--card);border:1px solid var(--rule);border-radius:12px;overflow:hidden}
+.tbl th{text-align:left;font-size:.72rem;letter-spacing:.14em;text-transform:uppercase;font-family:'JetBrains Mono',monospace;font-weight:500;color:var(--teal);background:var(--teal-soft);padding:.65rem .95rem}
+.tbl td{padding:.7rem .95rem;border-top:1px solid var(--rule);vertical-align:top;line-height:1.55}
+.tbl td:first-child{font-weight:650;white-space:nowrap;width:1%}
+@media(max-width:640px){.tbl td:first-child{white-space:normal}}
+.tbl.bad th{color:#8a5a2c;background:#f6efe4}
+
+/* Refs */
+.cite{border:0;font-size:.72em;vertical-align:super;color:var(--teal);font-weight:600;padding:0 .08em}
+ol.refs{margin:1rem 0;padding-left:1.4rem;font-size:.9rem;color:var(--muted)}
+ol.refs li{margin:.45rem 0;scroll-margin-top:1.4rem}
+ol.refs a{word-break:break-all}
+ol.refs li:target{background:var(--teal-soft);border-radius:6px;padding:.2rem .4rem}
+
+/* Quote */
+blockquote{margin:1.6rem 0;padding:1.1rem 1.3rem;background:var(--teal-soft);border-left:3px solid var(--teal);border-radius:0 12px 12px 0;font-size:1.02rem;font-weight:500;line-height:1.6}
+blockquote p{margin:0}
+
+/* Appendix cards */
+.case-head{margin:3.6rem 0 1.2rem;padding:1.4rem 1.5rem;background:var(--hero);color:#fff;border-radius:14px}
+.case-head .k{font-family:'JetBrains Mono',monospace;font-size:.7rem;letter-spacing:.22em;text-transform:uppercase;color:var(--mint)}
+.case-head h3{margin:.35rem 0 .2rem;font-size:1.4rem;font-weight:800;letter-spacing:-.02em;display:flex;align-items:baseline;gap:.6rem}
+.case-head p{margin:0;color:#b9cdc8;font-size:.92rem}
+.case-head .anchor-btn{color:#7ba99f}
+.case-head .anchor-btn:hover{background:rgba(47,224,176,.12);color:var(--mint)}
+
+/* CTA */
+.cta{margin:4.5rem 0 0;background:linear-gradient(160deg,var(--hero),var(--hero-2));border-radius:18px;color:#fff;padding:2.6rem 2rem;text-align:center}
+.cta h2{margin:0;font-size:clamp(1.4rem,3vw,1.9rem);font-weight:800;letter-spacing:-.02em}
+.cta p{color:#b9cdc8;max-width:46ch;margin:.8rem auto 1.6rem}
+.cta-row{display:flex;gap:.8rem;justify-content:center;flex-wrap:wrap}
+.btn{display:inline-block;border-radius:10px;padding:.75rem 1.35rem;font-weight:650;font-size:.95rem;border:1px solid transparent}
+.btn.pri{background:var(--mint);color:var(--hero)}
+.btn.pri:hover{background:#4ef0c4}
+.btn.sec{border-color:rgba(255,255,255,.28);color:#fff}
+.btn.sec:hover{border-color:var(--mint);color:var(--mint)}
+
+footer{border-top:1px solid var(--rule);margin-top:3.5rem;padding:1.6rem 1.4rem 2.4rem;color:var(--faint);font-size:.82rem}
+footer .wrap{display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap}
+
+/* Print */
+@media print{
+  .hero{background:var(--hero)!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .anchor-btn,.copy-btn,.cta,.toc{display:none}
+  body{font-size:12px}
+  pre{white-space:pre-wrap}
+  a{border:0;color:inherit}
+}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="hero-in">
+    <div class="brand">
+      <img class="brand-logo" src="data:image/png;base64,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" alt="TenantsDB">
+      <div class="brand-sub">by Binary Leap OÜ</div>
+    </div>
+    <p class="doc-kicker">Teknik Problem Analizi</p>
+    <h1 class="doc-title">Çok Kiracılı SaaS'ta Veri İzolasyonu</h1>
+    <p class="doc-sub">Tenant_id yaklaşımının yedi belgelenmiş problemi, kaynaklarıyla; ve her birinin veritabanı-başına-kiracı orkestrasyonuyla çözümü. Dört üretim vakası ekte.</p>
+    <div class="doc-meta">
+      <span>Sürüm <b>1.0</b></span>
+      <span>Tarih <b>Ağustos 2026</b></span>
+      <span>Kaynak <b>24 birincil referans</b></span>
+      <span>Dil <b>Türkçe</b></span>
+      <span>Hazırlayan <b>Can Nuhoğlu</b></span>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+
+<nav class="toc" id="toc" aria-label="İçindekiler">
+  <div class="toc-brand" id="tocBrand"></div>
+  <h2>İçindekiler</h2>
+  <div class="toc-grid">
+    <div>
+      <p class="toc-part">1 · Giriş ve Problem</p>
+      <a href="#ozet"><span class="n">1.1</span>Yönetici Özeti</a>
+      <a href="#uc-model"><span class="n">1.2</span>Üç Model, Tek Karar</a>
+      <a href="#kimler"><span class="n">1.3</span>Bu Problemi Kimler Yaşıyor?</a>
+      <a href="#olaylar"><span class="n">1.4</span>Gerçek Olaylar</a>
+      <p class="toc-part">2 · Yedi Problem, Yedi Çözüm</p>
+      <a href="#problem-1"><span class="n">2.1</span>Eksik WHERE Koşulu</a>
+      <a href="#problem-2"><span class="n">2.2</span>Gürültülü Komşu</a>
+      <a href="#problem-3"><span class="n">2.3</span>Müşteri Bazlı Operasyon ve Silme</a>
+      <a href="#problem-4"><span class="n">2.4</span>Denetçiye İzolasyon Kanıtı</a>
+      <a href="#problem-5"><span class="n">2.5</span>Taşınma Tuzağı</a>
+      <a href="#problem-6"><span class="n">2.6</span>RLS'in Sınırları</a>
+      <a href="#problem-7"><span class="n">2.7</span>Çoklu Veritabanı Motoru</a>
+    </div>
+    <div>
+      <p class="toc-part">3 · Sorular ve Konum</p>
+      <a href="#azure"><span class="n">3.1</span>"Azure Bunu Zaten Yapmıyor mu?"</a>
+      <a href="#tcmb"><span class="n">3.2</span>TCMB Topluluk Bulutu ve TenantsDB</a>
+      <a href="#teknik"><span class="n">3.3</span>Teknik Sorular ve Cevaplar</a>
+      <p class="toc-part">4 · Kullanım, Yol, Teklif</p>
+      <a href="#kullanim"><span class="n">4.1</span>Gerçek Kullanım</a>
+      <a href="#kimler-icin"><span class="n">4.2</span>Kimler İçin, Kimler İçin Değil</a>
+      <a href="#dagitim"><span class="n">4.3</span>Dağıtım, BYOC ve Perde Arkası</a>
+      <a href="#sinirlar"><span class="n">4.4</span>Sınırlar</a>
+      <a href="#teklif"><span class="n">4.5</span>Sonuç</a>
+<a href="#sozluk"><span class="n">4.6</span>Sözlük</a>
+      <a href="#kaynakca"><span class="n">5</span>Kaynakça</a>
+      <p class="toc-part">Ekler · Vaka Çalışmaları</p>
+      <a href="#ek-a" class="sub"><span class="n">A</span>MeldSignal · dış müşteri</a>
+      <a href="#ek-b" class="sub"><span class="n">B</span>LeapMemory · dört motor</a>
+      <a href="#ek-c" class="sub"><span class="n">C</span>ARK256 · taşıma, ürün özelliği</a>
+      <a href="#ek-d" class="sub"><span class="n">D</span>MeYou · başlangıç noktası</a>
+      <p class="toc-part">Kapanış</p>
+      <a href="#deney"><span class="n">→</span>Sunum değil, deney</a>
+    </div>
+  </div>
+</nav>
+<div class="content">
+
+<!-- ═══════════ KISIM 1 ═══════════ -->
+<div class="part-head" id="giris">
+  <span class="k">Birinci Kısım</span>
+  <h2>Giriş ve Problem<button class="anchor-btn" data-anchor="giris" title="Bölüm linkini kopyala"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h2>
+</div>
+<div class="col">
+
+<section id="ozet">
+<h3 class="sec"><span class="n">1.1</span>Yönetici Özeti<button class="anchor-btn" data-anchor="ozet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h3>
+<p class="lead">Çok kiracılı bir SaaS uygulamasında asıl soru şudur: bir müşterinin verisi diğerinden nerede ayrılır? Sektörde en yaygın cevap, tüm müşterileri tek veritabanında tutup satırları bir <code>tenant_id</code> sütunu ile ayırmaktır. Bu yöntemin ilk gün maliyeti sıfırdır; faturası sonra gelir. Tek bir eksik WHERE koşulu tüm müşterilerin verisini açığa çıkarır, bir müşterinin ağır sorgusu herkesi yavaşlatır, tek bir müşteriyi yedeklemek veya silmek başlı başına bir mühendislik projesine dönüşür, denetçiye izolasyon kanıtı gösterilemez.</p>
+<p>Bu problem teorik değildir. OWASP verisine göre test edilen uygulamaların yüzde 94'ünde bozuk erişim kontrolü açığının bir türü bulunmuştur ve bu kategori 2021'den beri dünyanın bir numaralı uygulama güvenliği riskidir <a class="cite" href="#ref-4">[4]</a>. Azure'un yönetilen PostgreSQL hizmetinde bile bir kiracının başka kiracının veritabanını okuyabildiği belgelenmiştir <a class="cite" href="#ref-8">[8]</a>. IBM'in 2025 raporuna göre bir veri ihlalinin küresel ortalama maliyeti 4,44 milyon dolardır <a class="cite" href="#ref-12">[12]</a>.</p>
+<p>Güçlü alternatif bellidir ve bulut sağlayıcılarının kendisi tarafından tanımlanmıştır: her müşteriye ayrı veritabanı. AWS buna silo modeli der <a class="cite" href="#ref-2">[2]</a>; Microsoft bu dizayn için aynen "en büyük veritabanı izolasyonunu sağlar" ifadesini kullanır <a class="cite" href="#ref-3">[3]</a>. Türkiye'de TCMB, ödeme kuruluşları için her kuruluşa özgü ayrı kaynak atanmasını zaten şart koşmaktadır <a class="cite" href="#ref-10">[10]</a>. Bu modelin tek tarihsel engeli operasyon yüküdür: yüzlerce veritabanını elle yönetmek ölçeklenemez.</p>
+<p>TenantsDB tam bu yükü kaldıran orkestrasyon katmanıdır. Şema bir kez tasarlanır, her müşteriye izole veritabanı olarak dağıtılır. Uygulama kodunda tenant_id yoktur, WHERE koşulu yoktur. Her müşterinin kendi bağlantı dizesi ve kendi şifresi vardır. Bu doküman, tenant_id yaklaşımının belgelenmiş yedi problemini kaynağıyla tanımlar (<a href="#problem-1">Bölüm 2</a>) ve her birinin TenantsDB'deki çözümünü gösterir.</p>
+</section>
+
+<section id="uc-model">
+<h3 class="sec"><span class="n">1.2</span>Problem Tanımı: Üç Model, Tek Karar<button class="anchor-btn" data-anchor="uc-model"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h3>
+<p>Çok kiracılı mimaride veri izolasyonu üç seviyede kurulabilir. Bu sınıflandırma bizim icadımız değildir; Microsoft ve AWS'in resmi mimari dokümanlarında aynı üçlü tanımlıdır <a class="cite" href="#ref-1">[1]</a><a class="cite" href="#ref-2">[2]</a><a class="cite" href="#ref-3">[3]</a>.</p>
+<p><strong>Model 1: Paylaşımlı veritabanı, paylaşımlı şema.</strong> Tüm müşteriler aynı tablolardadır. Her satırda bir tenant_id sütunu bulunur ve her sorgu bu sütunla filtrelenir. AWS bu yaklaşıma "pool" modeli der ve havuz modelinin izolasyon işini daha da karmaşıklaştırdığını açıkça belirtir <a class="cite" href="#ref-2">[2]</a>. İzolasyon tamamen uygulama kodundaki disipline dayanır.</p>
+<p><strong>Model 2: Paylaşımlı veritabanı, şema başına kiracı.</strong> Tek veritabanı, ama her müşteriye ayrı şema. Orta yol sayılır; yine de tek müşteriyi geri yüklemek zordur ve veritabanı seviyesindeki kaynaklar paylaşılır.</p>
+<p><strong>Model 3: Veritabanı başına kiracı.</strong> Her müşteriye tamamen ayrı veritabanı. AWS buna "silo" der ve aynen şunu yazar: sıkı izolasyon şartları koyan düzenlenmiş ortamlara satış yapan SaaS sağlayıcıları için silo modeli bu seçeneği sunar <a class="cite" href="#ref-2">[2]</a>. Microsoft, Azure SQL dokümanında database-per-tenant için tekrar tekrar "bu model en büyük veritabanı izolasyonunu sağlar" ifadesini kullanır ve tek kiracıyı ayrı geri yükleyebilmeyi bu modelin operasyonel avantajı olarak listeler <a class="cite" href="#ref-3">[3]</a>.</p>
+
+<figure>
+<svg viewBox="0 0 860 310" role="img" aria-label="Üç izolasyon modeli">
+  <defs><marker id="axar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#8a9490"/></marker></defs>
+  <style>.t{font:500 12px 'JetBrains Mono',monospace;fill:#122220}.tt{font:700 12.5px Inter,sans-serif;fill:#122220}.td{font:500 10.5px 'JetBrains Mono',monospace;fill:#4c5a57}.bx{fill:#fff;stroke:#122220;stroke-width:1.5;rx:10}</style>
+  <!-- Model 1 -->
+  <text class="tt" x="70" y="24">Model 1 · tenant_id</text>
+  <rect class="bx" x="20" y="38" width="240" height="210" rx="10"/>
+  <text class="td" x="36" y="62">tek veritabanı, ortak tablolar</text>
+  <g font-family="JetBrains Mono" font-size="11">
+    <rect x="36" y="76" width="208" height="24" rx="5" fill="#e8b4a8"/><text x="46" y="92" class="t">A · WHERE tenant_id = 'a'</text>
+    <rect x="36" y="106" width="208" height="24" rx="5" fill="#a8c8e8"/><text x="46" y="122" class="t">B · WHERE tenant_id = 'b'</text>
+    <rect x="36" y="136" width="208" height="24" rx="5" fill="#e8dca8"/><text x="46" y="152" class="t">C · WHERE tenant_id = 'c'</text>
+    <rect x="36" y="166" width="208" height="24" rx="5" fill="#e8b4a8"/><text x="46" y="182" class="t">A · WHERE tenant_id = 'a'</text>
+  </g>
+  <text class="td" x="36" y="222">izolasyon = kod disiplini</text>
+  <text class="td" x="36" y="238">tek şifre, herkes için</text>
+  <!-- Model 2 -->
+  <text class="tt" x="360" y="24">Model 2 · şema/kiracı</text>
+  <rect class="bx" x="310" y="38" width="240" height="210" rx="10"/>
+  <text class="td" x="326" y="62">tek veritabanı, ayrı şemalar</text>
+  <rect x="326" y="76" width="98" height="70" rx="7" fill="#f1f4f2" stroke="#8a9490" stroke-dasharray="4 3"/><text class="t" x="344" y="115">şema A</text>
+  <rect x="436" y="76" width="98" height="70" rx="7" fill="#f1f4f2" stroke="#8a9490" stroke-dasharray="4 3"/><text class="t" x="454" y="115">şema B</text>
+  <rect x="326" y="156" width="208" height="34" rx="7" fill="#f1f4f2" stroke="#8a9490"/><text class="td" x="342" y="177">ortak kaynak: kilit, bellek, IO</text>
+  <text class="td" x="326" y="222">geri yükleme hâlâ zor</text>
+  <text class="td" x="326" y="238">kaynaklar hâlâ ortak</text>
+  <!-- Model 3 -->
+  <text class="tt" x="650" y="24">Model 3 · veritabanı/kiracı</text>
+  <g>
+    <rect x="600" y="38" width="240" height="62" rx="10" fill="#e3efec" stroke="#0b6b5d" stroke-width="1.6"/>
+    <text class="tt" x="618" y="64" fill="#0b6b5d">müşteri A</text><text class="td" x="618" y="82">kendi DB · kendi şifre 🔑</text>
+    <rect x="600" y="112" width="240" height="62" rx="10" fill="#e3efec" stroke="#0b6b5d" stroke-width="1.6"/>
+    <text class="tt" x="618" y="138" fill="#0b6b5d">müşteri B</text><text class="td" x="618" y="156">kendi DB · kendi şifre 🔑</text>
+    <rect x="600" y="186" width="240" height="62" rx="10" fill="#e3efec" stroke="#0b6b5d" stroke-width="1.6"/>
+    <text class="tt" x="618" y="212" fill="#0b6b5d">müşteri C</text><text class="td" x="618" y="230">kendi DB · kendi şifre 🔑</text>
+  </g>
+  <line x1="20" y1="278" x2="826" y2="278" stroke="#8a9490" stroke-width="1.3" marker-end="url(#axar)"/>
+  <text class="td" x="20" y="296">izolasyon zayıf</text>
+  <text class="td" x="560" y="296">en güçlü · operasyonu TenantsDB taşır</text>
+</svg>
+<figcaption><span class="fn">Şekil 1</span>Üç izolasyon modeli. Sağa gidildikçe izolasyon güçlenir; tarihsel operasyon yükünü orkestrasyon katmanı kaldırır.</figcaption>
+</figure>
+
+<p>Sağa doğru her adım izolasyonu güçlendirir; eskiden operasyon maliyetini de aynı hızla artırırdı. Microsoft aynı dokümanda kritik uyarıyı yapar: "Sonradan başka modele geçmek bazen maliyetlidir" <a class="cite" href="#ref-3">[3]</a>. Yani karar erken verilir ve kolay geri alınmaz. Bu dokümanın tezi şudur: orkestrasyon ile Model 3'ün operasyon maliyeti Model 1 seviyesine iner ve karar değişir.</p>
+</section>
+
+<section id="kimler">
+<h3 class="sec"><span class="n">1.3</span>Bu Problemi Kimler Yaşıyor?<button class="anchor-btn" data-anchor="kimler"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h3>
+<p><strong>Ölçülmüş yaygınlık.</strong> OWASP Top 10, uygulama güvenliğinde dünyanın standart referansıdır. 2021 listesinde Broken Access Control, yani bozuk erişim kontrolü, 1 numaraya çıkmıştır. OWASP'ın kendi verisi: test edilen uygulamaların yüzde 94'ünde bu açığın bir türü bulunmuş, 318 binden fazla vaka kaydedilmiş ve bu kategoriye eşlenen zafiyetler diğer tüm kategorilerden daha fazla görülmüştür <a class="cite" href="#ref-4">[4]</a>. Tenant_id filtresini unutmak tam bu kategoridedir. OWASP'ın çok kiracılı güvenlik rehberi de aynı noktayı vurgular: kiracı filtresi olmayan sorgulara izin verilmemelidir, yöneticiler için bile <a class="cite" href="#ref-5">[5]</a>.</p>
+<p><strong>Kurumsal alım süreçleri.</strong> Kurumsal müşteri, tedarikçi güvenlik değerlendirmesinde somut soru sorar: verimiz diğer müşterilerin verisinden nasıl ayrılıyor? AWS, havuz modeli seçildiğinde izolasyonun uygulamanın her katmanında ayrı ayrı kurulup kanıtlanması gerektiğini yazar <a class="cite" href="#ref-6">[6]</a>. Paylaşımlı şemada bu kanıt bir kod incelemesidir; ayrık yapıda tek bir bağlantı dizesidir.</p>
+<p><strong>Türkiye'de düzenlenen sektörler.</strong> TCMB Tebliği (Resmî Gazete 31676, 1 Aralık 2021, Madde 16/7), ödeme ve elektronik para kuruluşlarının hassas veriyi ancak iki bulut modeliyle taşıyabileceğini söyler: kuruluşa tahsis edilmiş özel bulut, ya da kaynakların fiziken paylaşıldığı ama "mantıksal olarak her ödeme hizmeti sağlayıcısına özgü ayrı kaynağın atandığı" topluluk bulutu <a class="cite" href="#ref-10">[10]</a>. BDDK'nın bankacılık yönetmeliği aynı ilkeyi bankalar için kurar <a class="cite" href="#ref-11">[11]</a>. Yani Türkiye'de finans tarafında kiracı başına ayrı kaynak bir tercih değil, mevzuat şartıdır. <a href="#tcmb">Bölüm 3.2</a>, TCMB Rehberi'ni madde madde ele alır.</p>
+<p><strong>Sektörün kendi yönü.</strong> Çok kiracılı mimarinin simge şirketi Salesforce, Hyperforce altyapısıyla müşteriye özel ve bölgesel dağıtım modeline geçmektedir <a class="cite" href="#ref-7">[7]</a>. Bu geçişin ana gerekçeleri veri yerleşimi ve performans izolasyonudur. Sektörün en büyük paylaşımlı mimarisi bile yönünü ayrışmaya çevirmiştir.</p>
+</section>
+
+<section id="olaylar">
+<h3 class="sec"><span class="n">1.4</span>Gerçek Olaylar<button class="anchor-btn" data-anchor="olaylar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h3>
+<p>Aşağıdaki olayların hepsi isimli, tarihli ve birincil kaynaklıdır.</p>
+<p><strong>ExtraReplica, Azure Database for PostgreSQL, 2022.</strong> Wiz araştırmacıları, Azure'un yönetilen PostgreSQL hizmetinde bir zafiyet zinciri buldu. Sonuç, Wiz'in kendi ifadesiyle: kiracı izolasyonunu atlayarak başka müşterilerin PostgreSQL veritabanlarına yetkisiz okuma erişimi <a class="cite" href="#ref-8">[8]</a>. Bir kiracı, sahte sertifika ile başka kiracının veritabanının replikasını oluşturup okuyabiliyordu. Microsoft bildirimin ardından 48 saat içinde kapattı. Bu olay, "paylaşımlı altyapıda bir kiracının diğerini okuması" senaryosunun en temiz belgelenmiş örneğidir. Dünyanın en büyük bulut sağlayıcısında bile izolasyon katmanı kırılabiliyorsa, izolasyonu tek bir WHERE koşuluna emanet etmek savunulamaz.</p>
+<p><strong>ChaosDB, Azure Cosmos DB, 2021.</strong> Yine Wiz. Cosmos DB'nin Jupyter Notebook özelliğindeki zincir, herhangi bir Azure kullanıcısına başka müşterilerin Cosmos DB örneklerinde tam yetki veriyordu: okuma, yazma, silme. Etki, Fortune 500 şirketleri dahil binlerce müşteri <a class="cite" href="#ref-9">[9]</a>. Microsoft müşterilere anahtarlarını yenilemelerini önerdi.</p>
+<p><strong>Microsoft Power Apps, 2021.</strong> UpGuard, Power Apps portallarındaki varsayılan izin ayarı yüzünden 47 kuruluştan 38 milyon kaydın açık olduğunu raporladı: SSN'ler, COVID randevu verileri, çalışan kimlikleri <a class="cite" href="#ref-13">[13]</a>. Kök neden bir kod hatası bile değildi; varsayılan yapılandırmanın erişimi açık bırakmasıydı. Paylaşımlı platformlarda tek yanlış ayarın etki alanı budur.</p>
+<p><strong>Salesforce Community siteleri, 2023.</strong> KrebsOnSecurity, bankalar ve sağlık kuruluşları dahil çok sayıda kurumun Salesforce Community sitelerinden hassas veri sızdırdığını raporladı; Vermont eyaletinin işsizlik yardımı kayıtları (ad, SSN, banka hesabı) ve Huntington Bank'in ticari kredi belgeleri dahil <a class="cite" href="#ref-14">[14]</a>. Önemli bir not: bu bir platform zafiyeti değil, müşteri taraflı erişim yapılandırması hatasıydı; Salesforce bunu resmen belirtti. Ama tema aynıdır: paylaşımlı yapıda eksik erişim filtresi, müşteri kayıtlarını ifşa eder.</p>
+<p><strong>Uygulama seviyesi CVE'ler.</strong> Çok kiracılı SaaS ürünlerinde kiracılar arası erişim zafiyetleri düzenli olarak kayda geçmektedir. İki güncel örnek: CVE-2026-30956, istemcinin gönderdiği bir başlık ile kiracı izolasyonunun atlatılması <a class="cite" href="#ref-15">[15]</a>; CVE-2025-25282, kimlikli bir kullanıcının başka kiracının hesaplarına erişmesi <a class="cite" href="#ref-16">[16]</a>.</p>
+<p>Örüntü nettir: izolasyon uygulama kodunun doğruluğuna dayandığında, tek hata tüm müşterileri kapsar. İzolasyon fiziksel sınıra dayandığında, aynı hata tek müşteriyle sınırlı kalır.</p>
+</section>
+</div>
+
+<!-- ═══════════ KISIM 2 ═══════════ -->
+<div class="part-head" id="problemler">
+  <span class="k">İkinci Kısım</span>
+  <h2>Yedi Problem, Yedi Çözüm<button class="anchor-btn" data-anchor="problemler"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h2>
+</div>
+<div class="col">
+<p>Tenant_id yaklaşımının belgelenmiş yedi problemi vardır. Tek bakışta:</p>
+<ul class="glance">
+  <li><span class="n">1</span><a href="#problem-1">Eksik WHERE: tek hata, bütün müşterilerin verisi</a></li>
+  <li><span class="n">2</span><a href="#problem-2">Gürültülü komşu: bir müşterinin yükü herkesi yavaşlatır</a></li>
+  <li><span class="n">3</span><a href="#problem-3">Müşteri bazlı operasyon: yedek, geri dönüş, silme proje olur; KVKK ve GDPR bekler</a></li>
+  <li><span class="n">4</span><a href="#problem-4">Denetim kanıtı: izolasyon ispatı kod incelemesine döner</a></li>
+  <li><span class="n">5</span><a href="#problem-5">Taşınma tuzağı: büyük müşteri gelince satır satır söküm gerekir</a></li>
+  <li><span class="n">6</span><a href="#problem-6">RLS'in sınırları: en bilinen çare bile performans, yedek ve zafiyet yükü taşır</a></li>
+  <li><span class="n">7</span><a href="#problem-7">Çoklu motor: her veritabanı motorunda izolasyonu baştan kurmak</a></li>
+</ul>
+<p>Her alt bölüm aynı düzendedir: önce problem, dış kaynağıyla; sonra TenantsDB'deki çözümü, doküman ve kod kanıtıyla.</p>
+
+<section id="problem-1" class="problem">
+<span class="tag">Problem 1</span>
+<h3 class="sec"><span class="n">2.1</span>Eksik WHERE Koşulu, Sızıntı Yarıçapı<button class="anchor-btn" data-anchor="problem-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h3>
+<p>Tenant_id modelinde güvenlik, koddaki her sorgunun filtreyi doğru taşımasına emanettir. Bir uygulamada binlerce sorgu bulunur; tek birinde filtre unutulursa o sorgu artık herkesin verisini döndürür. OWASP bu hata sınıfını bir numaralı risk olarak sıralar ve sonucunu açıkça yazar: verinin tamamının yetkisiz ifşası <a class="cite" href="#ref-4">[4]</a>. Aynı kurumun çok kiracılı güvenlik rehberi, kiracı filtresi olmayan sorguya izin verilmemesini söyler <a class="cite" href="#ref-5">[5]</a>; ne var ki paylaşımlı tabloda bu kuralı zorlayan fiziksel bir sınır yoktur, kural ancak kod disiplini kadar güçlüdür. Tek veritabanı şifresinin çalınması da aynı kapıdan girer: bir şifre, bütün müşteriler.</p>
+<p>TenantsDB'de bu kapı hiç açılmaz, çünkü bütün müşterilerin bir arada durduğu bir veritabanı yoktur. Her müşteri kendi veritabanında yaşar ve bağlantı fiziksel olarak yalnızca oraya gider. Filtreyi unutan aynı sorgu, yalnızca o müşterinin verisini görebilir; hatanın etki alanı bir müşteriyle sınırlı kalır. Kimlik tarafı da katmanlıdır: proje anahtarı tenant veritabanına hiç bağlanamaz, bağlantı daha el sıkışma anında açık bir hata mesajıyla reddedilir <a class="cite" href="#ref-21">[21]</a>. Her müşterinin şifresi ayrıdır; tenant_a'nın şifresi ele geçse yalnızca tenant_a etkilenir <a class="cite" href="#ref-21">[21]</a>. Üstelik salt okunur bir anahtarla yazma denendiğinde reddi proxy değil, veritabanı motorunun kendisi verir: <code>permission denied</code>. Erişim iki bağımsız katmanda birden durur.</p>
+
+<figure>
+<svg viewBox="0 0 860 250" role="img" aria-label="Proxy akışı">
+  <style>.t2{font:500 12px 'JetBrains Mono',monospace;fill:#122220}.h2x{font:700 13px Inter,sans-serif;fill:#122220}.d2{font:500 10.5px 'JetBrains Mono',monospace;fill:#4c5a57}</style>
+  <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#122220"/></marker>
+  <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#b3452f"/></marker></defs>
+  <rect x="20" y="80" width="150" height="60" rx="10" fill="#fff" stroke="#122220" stroke-width="1.5"/>
+  <text class="h2x" x="52" y="106">Uygulama</text><text class="d2" x="40" y="124">standart sürücü / ORM</text>
+  <line x1="170" y1="110" x2="250" y2="110" stroke="#122220" stroke-width="1.5" marker-end="url(#ar)"/>
+  <rect x="250" y="46" width="230" height="128" rx="12" fill="#e3efec" stroke="#0b6b5d" stroke-width="1.6"/>
+  <text class="h2x" x="300" y="72" fill="#0b6b5d">TenantsDB Proxy</text>
+  <rect x="266" y="84" width="198" height="24" rx="6" fill="#fff" stroke="#0b6b5d"/><text class="t2" x="276" y="100">1 · kapsam kontrolü</text>
+  <rect x="266" y="112" width="198" height="24" rx="6" fill="#fff" stroke="#0b6b5d"/><text class="t2" x="276" y="128">2 · rol kontrolü</text>
+  <rect x="266" y="140" width="198" height="24" rx="6" fill="#fff" stroke="#0b6b5d"/><text class="t2" x="276" y="156">3 · tenant yönlendirme</text>
+  <line x1="480" y1="110" x2="560" y2="110" stroke="#122220" stroke-width="1.5" marker-end="url(#ar)"/>
+  <rect x="560" y="80" width="280" height="60" rx="10" fill="#fff" stroke="#0b6b5d" stroke-width="1.6"/>
+  <text class="h2x" x="580" y="106" fill="#0b6b5d">orders__tenant_a</text>
+  <text class="d2" x="580" y="124">yalnızca bu müşterinin veritabanı</text>
+  <path d="M310 174 L310 210 L200 210" stroke="#b3452f" stroke-width="1.5" fill="none" marker-end="url(#arr)"/>
+  <text x="322" y="216" font-family="JetBrains Mono" font-size="10.5" fill="#b3452f">yanlış kapsam → el sıkışmada RED</text>
+  <rect x="560" y="160" width="280" height="52" rx="10" fill="#fdf3f0" stroke="#b3452f" stroke-dasharray="5 3"/>
+  <text class="d2" x="576" y="182" fill="#b3452f">salt-okunur anahtar + INSERT →</text>
+  <text class="d2" x="576" y="198" fill="#b3452f">motor cevabı: permission denied</text>
+</svg>
+<figcaption><span class="fn">Şekil 2</span>Bağlantı akışı. Kapsam ve rol proxy'de, yetki motorun kendisinde; erişim iki bağımsız katmanda durur.</figcaption>
+</figure>
+
+<figure class="vid">
+<video src="media/tdb_izolasyon.mp4" controls playsinline preload="metadata" muted loop></video>
+<figcaption><span class="fn">Kayıt 1</span>Aynı sorgu üç kiracıya gidiyor ve üç farklı sonuç dönüyor. Sorguda WHERE koşulu ve tenant_id yok; bağlantı dizelerinin tek farkı veritabanı adı. Sonda, bir kiracının kimliğiyle başka kiracının veritabanına bağlanma denemesi el sıkışmada reddediliyor.</figcaption>
+</figure>
+</section>
+
+<section id="problem-2" class="problem">
+<span class="tag">Problem 2</span>
+<h3 class="sec"><span class="n">2.2</span>Gürültülü Komşu<button class="anchor-btn" data-anchor="problem-2"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h3>
+<p>Microsoft'un resmi tanımıyla gürültülü komşu, bir kiracının performansının başka bir kiracının yükü yüzünden düşmesidir <a class="cite" href="#ref-17">[17]</a>. Paylaşımlı tabloda bu kaçınılmazdır: herkes aynı indekslere, aynı tampon belleğe, aynı kilitlere vurur. Bir müşterinin ay sonu raporu diğer herkesi yavaşlatır; üstelik yükün hangi müşteriden geldiğini görmek bile zordur. AWS bu yüzden silo modelinin avantajını tek cümleyle özetler: gürültülü komşu derdi yok <a class="cite" href="#ref-2">[2]</a>.</p>
+<p>Burada iki terimi tanımlayalım, doküman boyunca kullanılacak: TenantsDB'de iki izolasyon seviyesi vardır. <strong>L1</strong>, paylaşımlı altyapıdır: her müşterinin veritabanı ayrıdır ama güçlü ortak sunucularda yan yana koşar. <strong>L2</strong>, ayrılmış altyapıdır: müşterinin veritabanı, yalnızca onun için açılmış kendi sanal makinesinde koşar. TenantsDB'de tablo şöyle değişir. L1 paylaşımlı altyapıda sunucu ortaktır, bunu saklamıyoruz; ama her müşteri kendi veritabanında olduğu için asıl gürültü kaynağı olan kilit ve indeks çekişmesi baştan ortadan kalkar. Proxy her tenant'a sorgu zaman aşımı, satır tavanı ve bağlantı tavanı uygular; kaçak sorgu daha herkesi etkilemeden kesilir <a class="cite" href="#ref-21">[21]</a>. Gürültücü artık görünürdür de: tenant başına log ve metrik tutulur. Rakamlar bu tabloyu doğruluyor: 9 tenant'ın her biri 45 eşzamanlı yazıcıyla yüklenirken L1'de gecikme 17 milisaniyenin altında kalmış; 100 tenant testinde en yavaş tenant en hızlıdan yalnızca 1,6 kat geride, hata sayısı sıfır <a class="cite" href="#ref-22">[22]</a>. Gürültü buna rağmen kabul edilemezse çıkış kapısı hazırdır: müşteri tek komutla, yalnızca kendisine ayrılmış L2 sunucuya taşınır ve konu kapanır. Bağlantı dizesi bile değişmez.</p>
+
+<figure>
+<svg viewBox="0 0 860 230" role="img" aria-label="L1 - L2 geçişi">
+  <defs><marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#0b6b5d"/></marker></defs>
+  <text font-family="Inter" font-weight="700" font-size="13" x="30" y="30" fill="#122220">L1 · Paylaşımlı altyapı</text>
+  <rect x="20" y="42" width="380" height="150" rx="12" fill="#fff" stroke="#122220" stroke-width="1.5"/>
+  <g font-family="JetBrains Mono" font-size="11" fill="#122220">
+    <rect x="40" y="60" width="100" height="46" rx="8" fill="#e3efec" stroke="#0b6b5d"/><text x="56" y="80">db · A</text><text x="56" y="96" font-size="9.5" fill="#4c5a57">ayrı kilitler</text>
+    <rect x="152" y="60" width="100" height="46" rx="8" fill="#e3efec" stroke="#0b6b5d"/><text x="168" y="80">db · B</text><text x="168" y="96" font-size="9.5" fill="#4c5a57">ayrı kilitler</text>
+    <rect x="264" y="60" width="100" height="46" rx="8" fill="#e3efec" stroke="#0b6b5d"/><text x="280" y="80">db · C</text><text x="280" y="96" font-size="9.5" fill="#4c5a57">ayrı kilitler</text>
+  </g>
+  <rect x="40" y="120" width="324" height="50" rx="8" fill="#f1f4f2" stroke="#8a9490"/>
+  <text font-family="JetBrains Mono" font-size="10.5" x="56" y="140" fill="#4c5a57">limitler: timeout · satır · bağlantı</text>
+  <text font-family="JetBrains Mono" font-size="10.5" x="56" y="158" fill="#4c5a57">tenant başına log + metrik: gürültücü görünür</text>
+  <line x1="410" y1="115" x2="560" y2="115" stroke="#0b6b5d" stroke-width="2" marker-end="url(#ar2)"/>
+  <text font-family="JetBrains Mono" font-size="10.5" x="418" y="98" fill="#0b6b5d">tek komut</text>
+  <text font-family="JetBrains Mono" font-size="10.5" x="418" y="140" fill="#0b6b5d">kesinti &lt; 2 sn</text>
+  <text font-family="JetBrains Mono" font-size="10.5" x="418" y="156" fill="#0b6b5d">conn string aynı</text>
+  <text font-family="Inter" font-weight="700" font-size="13" x="575" y="30" fill="#122220">L2 · Ayrılmış sunucu</text>
+  <rect x="565" y="42" width="275" height="150" rx="12" fill="#e3efec" stroke="#0b6b5d" stroke-width="1.8"/>
+  <rect x="590" y="66" width="225" height="100" rx="10" fill="#fff" stroke="#0b6b5d"/>
+  <text font-family="JetBrains Mono" font-size="12" x="612" y="98" fill="#0b6b5d">db · B</text>
+  <text font-family="JetBrains Mono" font-size="10.5" x="612" y="120" fill="#4c5a57">kendi sanal makinesi</text>
+  <text font-family="JetBrains Mono" font-size="10.5" x="612" y="138" fill="#4c5a57">disk + CPU + RAM yalnız ona</text>
+</svg>
+<figcaption><span class="fn">Şekil 3</span>Gürültü kabul edilemez olduğunda çıkış: tek komutla L1'den ayrılmış L2 sunucuya, 2 saniyenin altında kesintiyle.</figcaption>
+</figure>
+</section>
+
+<section id="problem-3" class="problem">
+<span class="tag">Problem 3</span>
+<h3 class="sec"><span class="n">2.3</span>Müşteri Bazlı Operasyon ve Silme Yükümlülüğü<button class="anchor-btn" data-anchor="problem-3"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h3>
+<p>Gerçek sözleşmeler müşteri bazlı iş ister: riskli değişiklik öncesi tek müşteriyi yedeklemek, tek müşteriyi düne döndürmek, ayrılan müşterinin verisini teslim etmek, sözleşme bitince kalıcı silmek. Paylaşımlı tabloda bunların her biri ayrı bir mühendislik projesine dönüşür; silme işi, tek harfi bile yanlış olmaması gereken DELETE komutları demektir. Mevzuat da aynı şeyi ister: KVKK'nın 7. maddesi, işlenme sebebi ortadan kalkan kişisel verinin silinmesini veya yok edilmesini emreder <a class="cite" href="#ref-18">[18]</a>; GDPR'ın 17. maddesi aynı hakkı Avrupa için kurar <a class="cite" href="#ref-19">[19]</a>. Microsoft, tek kiracıyı ayrı geri yükleyebilmeyi database-per-tenant modelinin somut avantajı olarak sayar <a class="cite" href="#ref-3">[3]</a>; tersinden okunduğunda bu, paylaşımlı modelin zaafıdır.</p>
+<p>TenantsDB'de bu işlerin her biri, sınırı belli tek bir komuttur: yedek al, yedekten dön, L2'de dakikası dakikasına noktasal geri dönüş yap, askıya al, sil <a class="cite" href="#ref-21">[21]</a>. KVKK veya GDPR silme talebi geldiğinde cevap tabloları taramak değil, o müşterinin veritabanını bütün olarak kaldırmaktır. Neyin silindiği tartışmasızdır, kanıtı da öyle.</p>
+
+<figure class="vid">
+<video src="media/tdb_geri_donus.mp4" controls playsinline preload="metadata" muted loop></video>
+<figcaption><span class="fn">Kayıt 2</span>Tek kiracıda 50.000 satır, yedek S3'e, ardından bütün satırların silinmesi ve tek komutla geri dönüş. Sayı eksiksiz döner ve işlem yalnızca bu kiracıyı kapsar; diğer kiracılara dokunulmaz.</figcaption>
+</figure>
+</section>
+
+<section id="problem-4" class="problem">
+<span class="tag">Problem 4</span>
+<h3 class="sec"><span class="n">2.4</span>Denetçiye İzolasyon Kanıtı<button class="anchor-btn" data-anchor="problem-4"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h3>
+<p>Denetçi ya da kurumsal müşterinin güvenlik ekibi eninde sonunda aynı soruyu sorar: A müşterisinin B'yi okuyamadığını kanıtlayın. Paylaşımlı şemada verilebilecek tek cevap kod incelemesidir; binlerce sorguya bakın, hepsinde filtre var. AWS'in kendi rehberi, havuz modelinde izolasyonun uygulamanın her katmanında ayrı ayrı kurulup kanıtlanması gerektiğini yazar <a class="cite" href="#ref-6">[6]</a>. Kod incelemesi bir iddiadır ve her yeni sürümde eskir.</p>
+<p>TenantsDB'de kanıt iddia değil, yapının kendisidir. A müşterisinin bağlantı dizesi fiziksel olarak yalnızca A'nın veritabanına ulaşır; bunu göstermek bir satır yapılandırma ister, bin satır kod değil. Yanlış kapsamla bağlanma denemesi sorgu daha çalışmadan, el sıkışmada reddedilir ve bu ret denetçiye canlı gösterilebilir. Rol kontrolü veritabanı motorundadır; proxy bir şekilde aşılsa bile motor yazmayı reddeder. Kim, hangi tenant'a, ne zaman bağlandı sorusunun cevabı da hazırdır: tenant başına sorgu logları <a class="cite" href="#ref-21">[21]</a>.</p>
+
+<figure>
+<svg viewBox="0 0 860 210" role="img" aria-label="Denetçi kanıtı karşılaştırması">
+  <text font-family="Inter" font-weight="700" font-size="13" x="30" y="28" fill="#122220">Soru: "A, B'yi okuyamaz. Kanıtlayın."</text>
+  <rect x="20" y="44" width="400" height="150" rx="12" fill="#fdf9f2" stroke="#c8a25a" stroke-width="1.4"/>
+  <text font-family="JetBrains Mono" font-size="10.5" letter-spacing="2" x="40" y="70" fill="#8a5a2c">PAYLAŞIMLI ŞEMADA CEVAP</text>
+  <text font-family="Inter" font-size="12.5" x="40" y="96" fill="#122220">"3.000 sorgunun kod incelemesi:</text>
+  <text font-family="Inter" font-size="12.5" x="40" y="116" fill="#122220">hepsinde filtre var."</text>
+  <text font-family="JetBrains Mono" font-size="10.5" x="40" y="146" fill="#8a5a2c">bir iddia; her sürümde eskir,</text>
+  <text font-family="JetBrains Mono" font-size="10.5" x="40" y="162" fill="#8a5a2c">her yeni sorgu kanıtı yeniden açar</text>
+  <rect x="440" y="44" width="400" height="150" rx="12" fill="#e3efec" stroke="#0b6b5d" stroke-width="1.6"/>
+  <text font-family="JetBrains Mono" font-size="10.5" letter-spacing="2" x="460" y="70" fill="#0b6b5d">TENANTSDB'DE CEVAP</text>
+  <text font-family="Inter" font-size="12.5" x="460" y="96" fill="#122220">"A'nın bağlantı dizesi yalnızca A'ya gider.</text>
+  <text font-family="Inter" font-size="12.5" x="460" y="116" fill="#122220">Deneyin: yanlış kapsam el sıkışmada reddedilir."</text>
+  <text font-family="JetBrains Mono" font-size="10.5" x="460" y="146" fill="#0b6b5d">yapının kendisi; canlı gösterilir,</text>
+  <text font-family="JetBrains Mono" font-size="10.5" x="460" y="162" fill="#0b6b5d">tenant başına log ile desteklenir</text>
+</svg>
+<figcaption><span class="fn">Şekil 4</span>Aynı denetim sorusuna iki cevap: kod incelemesi iddiası ve yapısal kanıt.</figcaption>
+</figure>
+</section>
+
+<section id="problem-5" class="problem">
+<span class="tag">Problem 5</span>
+<h3 class="sec"><span class="n">2.5</span>Taşınma Tuzağı<button class="anchor-btn" data-anchor="problem-5"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h3>
+<p>Tenant_id ile başlayan ekip, izolasyon şart koşan büyük bir müşteri kazandığı gün tuzağın içindedir: o müşterinin satırlarını her paylaşımlı tablodan, kesintisiz ve eksiksiz söküp ayrı yapıya taşımak gerekir. Microsoft'un uyarısı tam burayı anlatır: sonradan model değiştirmek maliyetlidir <a class="cite" href="#ref-3">[3]</a>. Birçok ekip bu maliyeti göze alamaz ve müşteriyi geri çevirir. Salesforce'un Hyperforce'a geçişi, bu taşınmanın kurumsal ölçekte nasıl yıllara yayılan bir projeye dönüştüğünün kanıtıdır <a class="cite" href="#ref-7">[7]</a>.</p>
+<p>TenantsDB bu kararı günün birinden alıp rutine indirir. Müşteri L1 paylaşımlı altyapıda başlar; sözleşme büyüdüğünde tek komutla, yalnızca kendisine ayrılmış sunucuya taşınır. Arka planda native replikasyon çalışır: PostgreSQL'de logical replication, MySQL'de binlog, MongoDB'de change streams <a class="cite" href="#ref-21">[21]</a>. Kopyalama sürerken uygulama çalışmaya devam eder, yazılanlar gerçek zamanlı yeni sunucuya akar, yetişince yönlendirme değişir. Kesinti tipik olarak 2 saniyenin altındadır, bağlantı dizesi aynı kalır, uygulama kodu tek satır değişmez. Her taşıma öncesi otomatik güvenlik yedeği alınır; replikasyon aksarsa sistem kendiliğinden yedekten geri dönüş yoluna geçer <a class="cite" href="#ref-21">[21]</a>. Aynı yol geri yönde de açıktır: ayrılmış sunucudan paylaşımlıya küçülmek veya bölge değiştirmek de aynı komuttur.</p>
+</section>
+
+<section id="problem-6" class="problem">
+<span class="tag">Problem 6</span>
+<h3 class="sec"><span class="n">2.6</span>RLS'in Sınırları: "Postgres RLS Zaten Var" İtirazı<button class="anchor-btn" data-anchor="problem-6"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h3>
+<p>Bu itiraz yerindedir ve ciddiye alınmayı hak eder. Row-Level Security, paylaşımlı tabloda satır erişimini veritabanı seviyesinde filtreler ve eksik WHERE riskini gerçekten azaltır. Sınırları da bir o kadar gerçektir ve bizzat PostgreSQL dokümanında yazılıdır. Yoğun eşzamanlı kullanımda, özellikle sık güncellenen tablolarda, satır kilitleri performans sorunu oluşturabilir <a class="cite" href="#ref-20">[20]</a>. Daha kritik olanı yedek uyarısıdır: doküman, RLS'in yedek alırken satırları sessizce atlayabileceği riskine karşı yedeklerde row_security ayarının kapatılmasını önerir <a class="cite" href="#ref-20">[20]</a>. Güvenlik mekanizmanızın yedeğinizi sessizce eksik bırakabilmesi, üzerinde durulması gereken bir cümledir. Zafiyet geçmişi de boş değildir: CVE-2024-10976 ve CVE-2025-8713, doğrudan RLS'i etkileyen güncel kayıtlardır <a class="cite" href="#ref-20">[20]</a>. Bir de üretim gerçeği vardır: RLS genellikle oturum değişkeniyle çalışır ve connection pooling altında bu değişkenin yanlış bağlantıda kalması, sorguyu yanlış kiracının kimliğiyle çalıştırmak demektir.</p>
+<p>Hepsinden önemlisi, RLS ile bile veriler aynı tablodadır. Tek yedek, tek indeks alanı, tek kilit alanı, tek silme problemi. RLS erişimi filtreler; ama <a href="#problem-2">Problem 2</a>, <a href="#problem-3">3</a>, <a href="#problem-4">4</a> ve <a href="#problem-5">5</a>'in hiçbirine dokunmaz. TenantsDB'de ise RLS'e ihtiyaç kalmaz, çünkü filtrelenecek ortak satır yoktur. Politika yazımı, oturum değişkeni takibi, performans bedeli ve RLS'e özgü zafiyet yüzeyi tümüyle gündemden çıkar. İzolasyon, doğru yazılmış bir politikaya değil, veritabanının kendi sınırına dayanır.</p>
+</section>
+
+<section id="problem-7" class="problem">
+<span class="tag">Problem 7</span>
+<h3 class="sec"><span class="n">2.7</span>Çoklu Veritabanı Motoru: İzolasyonu Bir Kez Değil, Motor Başına Kurmak<button class="anchor-btn" data-anchor="problem-7"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h3>
+<p>Modern bir uygulama tek veritabanı motoruyla yetinmez. İlişkisel veri için PostgreSQL, doküman için MongoDB, önbellek ve kuyruk için Redis, arama için Elasticsearch bir arada çalışır. Sektör buna polyglot persistence der; her işe kendi motoru <a class="cite" href="#ref-23">[23]</a>. Bu doğru bir mimari karardır, ama kiracı izolasyonu açısından problemi katlar.</p>
+<p>Çünkü izolasyon her motorda başka dilden konuşur. PostgreSQL'de roller ve yetkiler, MongoDB'de kendi rol tabanlı erişim modeli, Redis'te ACL sistemi <a class="cite" href="#ref-24">[24]</a>. Dört motor kullanan bir ekip, kiracı izolasyonunu dört kez, dört farklı güvenlik modeliyle, dört ayrı hata yapma şansıyla kurar. Orkestrasyon tarafında yük daha da büyür: yeni müşteri açmak artık tek işlem değildir; dört motorda ayrı provisioning, dört ayrı kimlik seti, dört ayrı yedek düzeni, dört ayrı silme prosedürü gerekir. KVKK'nın silme talebi geldiğinde iz dört ayrı sistemde sürülür.</p>
+<p>TenantsDB'de bu dört dil tek dile iner. PostgreSQL, MySQL, MongoDB ve Redis aynı platformdan, aynı API ile, aynı kapsam ve rol modeliyle yönetilir <a class="cite" href="#ref-21">[21]</a>. Tenant açıldığında blueprint hangi motorları içeriyorsa hepsi birlikte açılır; her müşterinin her motorda kendi izole alanı, kendi kimliği vardır. Uygulama tarafında bu, tek bir client dosyası demektir: bağlantılar tek yerden gelir, motor başına ayrı yönetim kodu yazılmaz. Yedek, silme ve taşıma komutları da motorlar arasında aynıdır.</p>
+<p>Gerçek örnek: kendi ürünümüz LeapMemory dört motor birden çalıştırır. MongoDB ve Redis TenantsDB üzerindedir: tenant açılışı, kimlikler ve izolasyon tek API'den, uygulamada tek client dosyasıyla yönetilir. ArangoDB ise TenantsDB dışında kalır ve her operasyon için elle, kendi araçlarıyla, ayrı müdahale gerektirir. Aynı sistemin içinde iki dünyanın yan yana durması, farkı ölçmenin en dürüst yoludur; ayrıntısı <a href="#ek-b">Ek B</a>'dedir.</p>
+
+<figure>
+<svg viewBox="0 0 860 260" role="img" aria-label="Çoklu motor yönetimi">
+  <text font-family="Inter" font-weight="700" font-size="13" x="30" y="26" fill="#122220">TenantsDB'siz: motor başına ayrı dünya</text>
+  <g font-family="JetBrains Mono" font-size="10.5" fill="#4c5a57">
+    <rect x="20" y="40" width="92" height="56" rx="9" fill="#fff" stroke="#122220" stroke-width="1.4"/><text x="34" y="63" fill="#122220" font-size="11.5">PG</text><text x="34" y="80">roller</text>
+    <rect x="124" y="40" width="92" height="56" rx="9" fill="#fff" stroke="#122220" stroke-width="1.4"/><text x="138" y="63" fill="#122220" font-size="11.5">Mongo</text><text x="138" y="80">RBAC</text>
+    <rect x="228" y="40" width="92" height="56" rx="9" fill="#fff" stroke="#122220" stroke-width="1.4"/><text x="242" y="63" fill="#122220" font-size="11.5">Redis</text><text x="242" y="80">ACL</text>
+    <rect x="332" y="40" width="92" height="56" rx="9" fill="#fff" stroke="#122220" stroke-width="1.4"/><text x="346" y="63" fill="#122220" font-size="11.5">ES</text><text x="346" y="80">ayrı model</text>
+  </g>
+  <text font-family="JetBrains Mono" font-size="10.5" x="20" y="122" fill="#8a5a2c">4× provisioning · 4× kimlik · 4× yedek · 4× silme</text>
+  <text font-family="Inter" font-weight="700" font-size="13" x="30" y="160" fill="#122220">TenantsDB ile: tek API, tek model</text>
+  <rect x="20" y="172" width="404" height="40" rx="10" fill="#0d2523"/>
+  <text font-family="JetBrains Mono" font-size="11.5" x="40" y="197" fill="#2fe0b0">TenantsDB API · tek kapsam/rol modeli · tek komut seti</text>
+  <g font-family="JetBrains Mono" font-size="11" fill="#0b6b5d">
+    <line x1="70" y1="212" x2="70" y2="226" stroke="#0b6b5d" stroke-width="1.4"/>
+    <line x1="180" y1="212" x2="180" y2="226" stroke="#0b6b5d" stroke-width="1.4"/>
+    <line x1="290" y1="212" x2="290" y2="226" stroke="#0b6b5d" stroke-width="1.4"/>
+    <line x1="392" y1="212" x2="392" y2="226" stroke="#0b6b5d" stroke-width="1.4"/>
+    <rect x="26" y="226" width="88" height="26" rx="7" fill="#e3efec" stroke="#0b6b5d"/><text x="44" y="243">PG</text>
+    <rect x="136" y="226" width="88" height="26" rx="7" fill="#e3efec" stroke="#0b6b5d"/><text x="150" y="243">MySQL</text>
+    <rect x="246" y="226" width="88" height="26" rx="7" fill="#e3efec" stroke="#0b6b5d"/><text x="260" y="243">Mongo</text>
+    <rect x="348" y="226" width="88" height="26" rx="7" fill="#e3efec" stroke="#0b6b5d"/><text x="362" y="243">Redis</text>
+  </g>
+  <!-- LM example right -->
+  <rect x="470" y="40" width="370" height="212" rx="12" fill="#f1f4f2" stroke="#8a9490"/>
+  <text font-family="Inter" font-weight="700" font-size="12.5" x="490" y="66" fill="#122220">Canlı kıyas: LeapMemory (Ek B)</text>
+  <rect x="490" y="80" width="330" height="74" rx="9" fill="#e3efec" stroke="#0b6b5d"/>
+  <text font-family="JetBrains Mono" font-size="10.5" x="506" y="102" fill="#0b6b5d">Mongo + Redis → TenantsDB üstünde</text>
+  <text font-family="JetBrains Mono" font-size="10.5" x="506" y="120" fill="#4c5a57">açılış: tek API çağrısı · silme: tek çağrı</text>
+  <text font-family="JetBrains Mono" font-size="10.5" x="506" y="138" fill="#4c5a57">kimlikler dar, tenant başına</text>
+  <rect x="490" y="164" width="330" height="74" rx="9" fill="#fdf9f2" stroke="#c8a25a"/>
+  <text font-family="JetBrains Mono" font-size="10.5" x="506" y="186" fill="#8a5a2c">Arango → TenantsDB dışında</text>
+  <text font-family="JetBrains Mono" font-size="10.5" x="506" y="204" fill="#8a5a2c">el yapımı yaşam döngüsü kodu</text>
+  <text font-family="JetBrains Mono" font-size="10.5" x="506" y="222" fill="#8a5a2c">tek admin şifresi bütün kiracıları açar</text>
+</svg>
+<figcaption><span class="fn">Şekil 5</span>Çoklu motor izolasyonu: motor başına ayrı dünya yerine tek API. Sağda aynı sistem içindeki canlı kıyas.</figcaption>
+</figure>
+</section>
+</div>
+
+<!-- ═══════════ KISIM 3 ═══════════ -->
+<div class="part-head" id="sorular">
+  <span class="k">Üçüncü Kısım</span>
+  <h2>Sorular ve Konum<button class="anchor-btn" data-anchor="sorular"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h2>
+</div>
+<div class="col">
+
+<section id="azure">
+<h3 class="sec"><span class="n">3.1</span>"Azure Bunu Zaten Yapmıyor mu?"<button class="anchor-btn" data-anchor="azure"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h3>
+<p>Sorunun kısa cevabı: Microsoft bu dizaynı belgeliyor ve doğruluyor; eksik olan dizaynın kendisi değil, onu işleten katman.</p>
+<p>Azure gerçekten güçlü yapı taşları verir. Elastic pool ile yüzlerce veritabanı ortak kaynak havuzunda barındırılır, maliyet dengelenir <a class="cite" href="#ref-3">[3]</a>. Microsoft'un kendi örnek uygulaması Wingtip, database-per-tenant dizaynını elastic pool üstünde adım adım gösterir <a class="cite" href="#ref-3">[3]</a>. Yani Azure uzmanı bir ekip için bu yol tanıdıktır.</p>
+<p>Tanıdık olmayan, faturasıdır. Wingtip bir örnek uygulamadır, ürün değil; onu üretime taşıyan ekip şunları kendisi yazar ve ömür boyu kendisi işletir: tenant ile veritabanını eşleyen katalog, bağlantı yönlendirme, tenant açılış ve kapanış akışı, şema değişikliğinin yüzlerce veritabanına güvenli dağıtımı, tenant başına yedek ve geri dönüş düzeni, tenant başına kaynak limiti, kiracılar arası erişimi engelleyen kimlik modeli. Bunların hiçbiri tek başına imkansız değildir; toplamı, ana ürünün yanında bakımı süren ikinci bir iç platformdur. Kurumsal tarafta bilinen bir alternatif daha vardır: her kiracıya Kubernetes üstünde ayrı pod ve ayrı veritabanı kurmak. Bu yol da aynı yere çıkar; izolasyon kazanılır ama karmaşıklık ekibin üstünde kalır. Genel amaçlı bir orkestratörün üstüne tenant yaşam döngüsünü, şema dağıtımını ve yedek düzenini yine ekip yazar.</p>
+<p>TenantsDB bu ikinci platformun kendisidir. Katalog, yönlendirme, açılış, şema dağıtımı, yedek, limit ve kimlik modeli üründe hazırdır; ekip yalnızca bağlantı dizesini kullanır. Kubernetes'in yerine geçmez; nitekim kendi altyapımız da Kubernetes üstünde koşar. Yaptığı şey, tenant veritabanı orkestrasyonu denen dar ve derin işi ekibin sırtından alıp ürünleştirmektir.</p>
+
+<figure>
+<table class="tbl" style="margin:0">
+  <thead><tr><th>Bileşen</th><th>Azure yapı taşlarıyla kendin kurarsan</th><th>TenantsDB ile</th></tr></thead>
+  <tbody>
+    <tr><td>Tenant↔DB kataloğu</td><td>Sen yazarsın, sen işletirsin</td><td>Üründe hazır</td></tr>
+    <tr><td>Bağlantı yönlendirme</td><td>Sen yazarsın, sen işletirsin</td><td>Üründe hazır</td></tr>
+    <tr><td>Açılış / kapanış akışı</td><td>Sen yazarsın, sen işletirsin</td><td>Üründe hazır</td></tr>
+    <tr><td>Şema dağıtımı</td><td>Yüzlerce DB'ye güvenli dağıtımı sen kurarsın</td><td>Blueprint, tek komut</td></tr>
+    <tr><td>Tenant başına yedek</td><td>Sen yazarsın, sen işletirsin</td><td>Üründe hazır</td></tr>
+    <tr><td>Kaynak limitleri</td><td>Sen yazarsın, sen işletirsin</td><td>Üründe hazır</td></tr>
+    <tr><td>Kimlik modeli</td><td>Kiracılar arası erişimi sen engellersin</td><td>Kapsam + rol, motor seviyesinde</td></tr>
+  </tbody>
+</table>
+<figcaption><span class="fn">Şekil 6</span>Wingtip dizaynını üretime taşımanın gerçek faturası: ikinci bir iç platform.</figcaption>
+</figure>
+</section>
+
+<section id="tcmb">
+<h3 class="sec"><span class="n">3.2</span>TCMB Topluluk Bulutu Rehberi ve TenantsDB<button class="anchor-btn" data-anchor="tcmb"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h3>
+<p>Ödeme ve elektronik para tarafında kural nettir: Tebliğ 16/7, hassas verinin ancak özel bulutla ya da kaynakların fiziken paylaşılıp her kuruluşa mantıksal olarak ayrı kaynak atandığı topluluk bulutu modeliyle taşınabileceğini söyler; sağlayıcının TCMB uygunluğu şarttır <a class="cite" href="#ref-10">[10]</a>. Rehber, uygunluğun şartlarını sayar. Bu bölümde ayrımı açık biçimde yapıyoruz: Rehber'in bir kısmı kurumsal niteliktedir ve sağlayıcının işidir; bir kısmı tekniktir ve tam TenantsDB'nin çözdüğü katmandır.</p>
+<p><strong>Sağlayıcının taşıdığı şartlar:</strong> uygun tüzel kişilik (banka, finansal kuruluş, elektronik haberleşme işletmecisi ve benzeri; Rehber A.1), yurt içi birincil ve ikincil veri merkezi ve TS EN 50600 sertifikaları (A.4, A.5, A.8), beş TÜRKAK akredite ISO belgesi (A.5), personel şartları (A.3). TenantsDB bir yazılım şirketidir ve bu şartların muhatabı değildir; muhatap, lisans yoluna giren sağlayıcıdır.</p>
+<p><strong>TenantsDB'nin çözdüğü şartlar</strong> ise Rehber'in teknik omurgasıdır. Tebliğ'in çekirdek cümlesi olan "her kuruluşa özgü ayrı kaynak", TenantsDB'de tasarımın kendisidir: her kuruluş kendi veritabanında, kendi kimlikleriyle, kendi limitleriyle yaşar; Rehber'in istediği mantıksal ayrımın bir üstü, veritabanı sınırında ayrım sağlanır. Rehber D.7, paylaşılan kaynağa yeni kuruluş eklenmeden önce Bankaya detaylı bildirim ve onay ister; TenantsDB'de her kuruluş açılışı kayıtlı, izlenebilir ve raporlanabilir tek bir işlemdir, bildirim dosyası bu kayıttan üretilir. A.6'nın yıllık sızma testi ve D bölümünün denetim yükümlülükleri için de aynı şey geçerlidir: kuruluş başına ayrı kimlik, ayrı log ve el sıkışmada reddedilen erişim denemeleri, denetçiye anlatılacak hikayeyi kısaltır.</p>
+<p>Pazar sonucu şudur: TenantsDB bu pazarda sağlayıcı değil, sağlayıcının katmanıdır. Lisans yoluna girebilen bir kuruluş, ayrı kaynak şartını kendi platform ekibiyle yıllarca kurmak yerine hazır katman olarak alır. Bir lisanslı ortak, üzerinde çok sayıda ödeme kuruluşu taşır.</p>
+
+<figure>
+<svg viewBox="0 0 860 270" role="img" aria-label="TCMB üç katman">
+  <rect x="150" y="20" width="560" height="62" rx="12" fill="#0d2523"/>
+  <text font-family="Inter" font-weight="700" font-size="13.5" x="176" y="46" fill="#fff">Lisanslı Sağlayıcı (TCMB uygunluğu)</text>
+  <text font-family="JetBrains Mono" font-size="10.5" x="176" y="66" fill="#8fd8c6">tüzel kişilik · TS EN 50600 · ISO×5 TÜRKAK · yurt içi birincil + ikincil DC</text>
+  <line x1="430" y1="82" x2="430" y2="104" stroke="#0b6b5d" stroke-width="2"/>
+  <rect x="150" y="104" width="560" height="52" rx="12" fill="#e3efec" stroke="#0b6b5d" stroke-width="1.8"/>
+  <text font-family="Inter" font-weight="700" font-size="13.5" x="176" y="126" fill="#0b6b5d">TenantsDB Katmanı</text>
+  <text font-family="JetBrains Mono" font-size="10.5" x="176" y="144" fill="#4c5a57">kuruluş başına ayrı kaynak · kayıtlı açılış (D.7) · kuruluş başına kimlik + log</text>
+  <g>
+    <line x1="240" y1="156" x2="240" y2="178" stroke="#0b6b5d" stroke-width="1.5"/>
+    <line x1="430" y1="156" x2="430" y2="178" stroke="#0b6b5d" stroke-width="1.5"/>
+    <line x1="620" y1="156" x2="620" y2="178" stroke="#0b6b5d" stroke-width="1.5"/>
+  </g>
+  <g font-family="JetBrains Mono" font-size="11" fill="#122220">
+    <rect x="160" y="178" width="160" height="64" rx="10" fill="#fff" stroke="#0b6b5d" stroke-width="1.5"/>
+    <text x="180" y="204">Ödeme Kur. A</text><text x="180" y="224" font-size="10" fill="#4c5a57">kendi DB · kendi 🔑</text>
+    <rect x="350" y="178" width="160" height="64" rx="10" fill="#fff" stroke="#0b6b5d" stroke-width="1.5"/>
+    <text x="370" y="204">Ödeme Kur. B</text><text x="370" y="224" font-size="10" fill="#4c5a57">kendi DB · kendi 🔑</text>
+    <rect x="540" y="178" width="160" height="64" rx="10" fill="#fff" stroke="#0b6b5d" stroke-width="1.5"/>
+    <text x="560" y="204">Ödeme Kur. C</text><text x="560" y="224" font-size="10" fill="#4c5a57">kendi DB · kendi 🔑</text>
+  </g>
+  <text font-family="JetBrains Mono" font-size="10.5" x="150" y="262" fill="#4c5a57">Tebliğ 16/7: "her kuruluşa özgü ayrı kaynak": TenantsDB'de tasarımın kendisi</text>
+</svg>
+<figcaption><span class="fn">Şekil 7</span>Topluluk bulutu senaryosu: kurumsal şartları lisanslı sağlayıcı, teknik omurgayı TenantsDB taşır.</figcaption>
+</figure>
+</section>
+
+<section id="teknik">
+<h3 class="sec"><span class="n">3.3</span>Teknik Sorular ve Cevaplar<button class="anchor-btn" data-anchor="teknik"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h3>
+<p>Saha görüşmelerinde gelen teknik sorular burada tek tek, örnekleriyle cevaplanır. Kod örneklerindeki <code>tdb</code> ifadesi, TenantsDB komut satırı aracının adıdır; kod ve komutlar birebir yazıldığı gibi kullanılır.</p>
+
+<h4 class="sub" id="orm">3.3.1 · "ORM desteği göremedim"<button class="anchor-btn" data-anchor="orm"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h4>
+<p>Destek vardır ve özel bir SDK gerektirmez. Sebep mimaridedir: proxy, PostgreSQL kablo protokolünü eksiksiz konuşur, extended query protokolü ve prepared statement dahil <a class="cite" href="#ref-21">[21]</a>. Standart sürücünün üstüne kurulu her ORM için TenantsDB, sıradan bir PostgreSQL sunucusudur. Değişen tek şey bağlantı dizesidir.</p>
+<p>Node.js, Sequelize:</p>
+<div class="codewrap"><span class="lang">javascript</span><button class="copy-btn">Kopyala</button><pre><code class="lang-js">const { Sequelize } = require('sequelize');
+const sequelize = new Sequelize(
+  'postgresql://prj_a1b2c3:API_ANAHTARI@pg.tenantsdb.com:5432/orders__tenant_a',
+  { dialect: 'postgres', dialectOptions: { ssl: { require: true } } }
+);</code></pre></div>
+<p>Aynı pg sürücüsünü kullanan Drizzle, Knex ve TypeORM de aynı dizeyle çalışır; Prisma resmi pg adaptörüyle desteklenir <a class="cite" href="#ref-21">[21]</a>.</p>
+<p>Python, SQLAlchemy:</p>
+<div class="codewrap"><span class="lang">python</span><button class="copy-btn">Kopyala</button><pre><code class="lang-py">from sqlalchemy import create_engine
+engine = create_engine(
+    "postgresql+psycopg://prj_a1b2c3:API_ANAHTARI@pg.tenantsdb.com:5432/orders__tenant_a"
+)</code></pre></div>
+<p>Django için tek gereken, ayarlarda aynı sunucu ve veritabanı adının kullanılmasıdır <a class="cite" href="#ref-21">[21]</a>.</p>
+<p>Go, GORM:</p>
+<div class="codewrap"><span class="lang">go</span><button class="copy-btn">Kopyala</button><pre><code class="lang-go">dsn := "host=pg.tenantsdb.com user=prj_a1b2c3 password=API_ANAHTARI dbname=orders__tenant_a port=5432 sslmode=require"
+db, err := gorm.Open(postgres.Open(dsn), &amp;gorm.Config{})</code></pre></div>
+<p>GORM'un AutoMigrate çıktısı, workspace modunda blueprint sürümü olarak yakalanır ve tüm kiracılara oradan dağıtılır <a class="cite" href="#ref-21">[21]</a>. Ruby, ActiveRecord: database.yml içinde aynı sunucu ve veritabanı adı yeterlidir <a class="cite" href="#ref-21">[21]</a>.</p>
+
+<h4 class="sub" id="hibernate">3.3.2 · "Hibernate ya da EF destekliyor mu?"<button class="anchor-btn" data-anchor="hibernate"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h4>
+<p>Soru görüşmelerde aynen böyle geldi; iki yarısını ayrı cevaplıyoruz.</p>
+<p><strong>Hibernate:</strong> evet, bugün, ek yapılandırma olmadan. Standart org.postgresql JDBC sürücüsü kullanılır; Hibernate, Spring Data JPA ve jOOQ aynı datasource adresiyle çalışır <a class="cite" href="#ref-21">[21]</a>:</p>
+<div class="codewrap"><span class="lang">properties</span><button class="copy-btn">Kopyala</button><pre><code class="lang-ini">spring.datasource.url=jdbc:postgresql://pg.tenantsdb.com:5432/orders__tenant_a
+spring.datasource.username=prj_a1b2c3
+spring.datasource.password=API_ANAHTARI
+spring.jpa.hibernate.ddl-auto=validate</code></pre></div>
+<p>Tek dikkat notu: <code>ddl-auto=validate</code> önerilir, çünkü tenant bağlantısında DDL bilinçli olarak engellidir; şema değişikliği workspace üzerinden, blueprint sürümü olarak tüm kiracılara dağıtılır <a class="cite" href="#ref-21">[21]</a>. Bu bir kısıt değil, güvenlik özelliğidir: hiçbir uygulama hatası üretim şemasını bozamaz.</p>
+<p><strong>Entity Framework Core:</strong> kablo protokolü standardı gereği .NET'in standart Npgsql sağlayıcısıyla çalışır; bağlantı dizesi yukarıdakiyle aynı kalıptadır. Şunu da açıkça belirtelim: test edilmiş örnek içeren ayrı EF Core doküman bölümü henüz yayında değildir ve kısa vadeli iş listesindedir. Değerlendirme yapan bir .NET ekibiyle birlikte doğrulamayı memnuniyetle üstleniriz.</p>
+
+<h4 class="sub" id="sorgular">3.3.3 · "Kompleks sorgular sorun olabilir"<button class="anchor-btn" data-anchor="sorgular"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h4>
+<p>Bu endişe mimariye uymuyor, çünkü ortada sorguyu kısıtlayan bir katman yok. Proxy, tenant bağlantısında SQL'i okumaz, yeniden yazmaz, kısıtlamaz; tek istisna DDL'dir <a class="cite" href="#ref-21">[21]</a>. Sorgu, gerçek bir PostgreSQL motorunda çalışır. Şu sorgu bir tenant bağlantısında olduğu gibi çalışır:</p>
+<div class="codewrap"><span class="lang">sql</span><button class="copy-btn">Kopyala</button><pre><code class="lang-sql">WITH monthly AS (
+  SELECT date_trunc('month', created_at) AS ay, sum(total) AS ciro
+  FROM orders GROUP BY 1
+)
+SELECT ay, ciro,
+       ciro - lag(ciro) OVER (ORDER BY ay) AS degisim,
+       payload-&gt;&gt;'channel' AS kanal
+FROM monthly m
+JOIN order_meta om ON om.ay = m.ay
+ORDER BY ay DESC;</code></pre></div>
+<p>CTE, window fonksiyonu, JOIN ve JSON operatörü bir arada. Büyük sonuç kümelerinde satırlar akış halinde döner, bellek sabit kalır <a class="cite" href="#ref-21">[21]</a>. Prepared statement'lar desteklendiği için ORM'lerin ürettiği parametreli sorgular da plan önbelleğinden yararlanır.</p>
+<p>Rakamlarla: 100 eşzamanlı tenant altında 3.926 sorgu/saniye, 12,81 ms medyan, 62,08 ms p95, sıfır hata; proxy'nin ölçülen ek maliyeti medyanda 1,41 ms <a class="cite" href="#ref-22">[22]</a>. Bilinen tek sınır COPY protokolüdür; toplu yükleme import ucuyla veya çok satırlı INSERT ile yapılır <a class="cite" href="#ref-21">[21]</a>.</p>
+
+<h4 class="sub" id="pooling">3.3.4 · "Bağlantı yönetimi ve pooling nasıl çalışıyor?"<button class="anchor-btn" data-anchor="pooling"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h4>
+<p>Uygulama tarafında hiçbir özel kütüphane gerekmez; ekip kendi pool'unu normal kurar. Sunucu tarafında bağlantılar pooler üzerinden yönetilir, bu yüzden tenant sayısı arttıkça veritabanı sunucusundaki gerçek bağlantı sayısı patlamaz <a class="cite" href="#ref-21">[21]</a>. Uzun süre boşta kalan bağlantılar zaman aşımına tabidir; istemci tarafında standart yeniden bağlanma ayarı önerilir <a class="cite" href="#ref-21">[21]</a>.</p>
+
+<h4 class="sub" id="sema">3.3.5 · "Şema değişikliği yüzlerce kiracıya nasıl gidiyor?"<button class="anchor-btn" data-anchor="sema"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h4>
+<p>Şema, workspace adı verilen tasarım alanında değiştirilir; her DDL, blueprint'in yeni bir sürümü olarak kaydedilir. Dağıtım tek komuttur:</p>
+<div class="codewrap"><span class="lang">shell</span><button class="copy-btn">Kopyala</button><pre><code class="lang-sh">tdb deployments create --blueprint myapp --all</code></pre></div>
+<p>Komut, blueprint'in son sürümünü tüm kiracılara uygular; hangi kiracının hangi sürümde olduğu her an görünürdür <a class="cite" href="#ref-21">[21]</a>. Kiracı bağlantısında DDL engelli olduğu için üretim şeması yalnızca bu yoldan değişir; bir kiracıda elle değiştirilmiş, diğerlerinden farklı bir şema yapısal olarak oluşamaz.</p>
+
+<figure class="vid">
+<video src="media/tdb_sema_dagitimi.mp4" controls playsinline preload="metadata" muted loop></video>
+<figcaption><span class="fn">Kayıt 3</span>Şema değişikliği workspace'te yapılıyor, blueprint sürümü olarak kaydediliyor ve tek komutla beş kiracıya birden uygulanıyor. Son kiracıda yeni sütun canlı olarak doğrulanıyor.</figcaption>
+</figure>
+
+<h4 class="sub" id="uzun-sorgular">3.3.6 · "Saatlerce süren sorgularımız var; havuz bunları koparır mı?"<button class="anchor-btn" data-anchor="uzun-sorgular"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h4>
+<p>Saha görüşmelerinden gelen somut örnek: dokuz saat süren raporlama sorguları. Cevap iki katmanlıdır.</p>
+<p>Birincisi, proxy sorgunun içeriğine karışmaz. Uzun sorgu, motorda ne kadar sürerse sürsün, sonuç akışı kesilmeden çalışır.</p>
+<p>İkincisi ve asıl kritik olanı, bağlantı havuzunun modudur. Sektörde havuzlayıcılar iki farklı modda çalıştırılabilir. Transaction modu, bağlantıyı her transaction sonunda başka bir istemciye devreder; kağıt üstünde daha fazla istemci taşır, ama saatler süren bir işi ve oturuma bağlı durumu (oturum değişkenleri, geçici tablolar) riske atar. TenantsDB'de bu bir seçenek değil, verilmiş bir karardır: platformdaki havuz <strong>yalnızca session modunda, kullanıcı başına ayrı havuzlarla</strong> çalışır. Bağlantı, oturum boyunca o istemcinindir; dokuz saatlik sorgu da, transaction içinde akış yapan uç da kesintiye uğramaz. Kullanıcı başına havuz, rol yetkilerinin motor seviyesinde korunmasını da garanti eder: hiçbir backend bağlantısı kullanıcılar arasında paylaştırılmaz. Bu karar masa başında verilmedi: iki mod gerçek üretim trafiğinde denendi, session modu ölçümle doğrulanarak kilitlendi. <a href="#ek-a">Ek A</a>'daki pool_mode olayı bu sürecin sahadaki hikayesidir.</p>
+<p>Uzun işler için pratik notlar: L1'de paylaşımlı alanı koruyan varsayılan zaman aşımı limitleri vardır ve tenant bazında yükseltilebilir; saatler süren düzenli analitik işlerin doğru adresi, limitlerin serbest bırakılabildiği L2 sunucudur. Boşta kalan bağlantılara sunucu tarafında makul bir zaman aşımı uygulanır; istemcide standart yeniden bağlanma ayarı önerilir <a class="cite" href="#ref-21">[21]</a>.</p>
+</section>
+</div>
+
+<!-- ═══════════ KISIM 4 ═══════════ -->
+<div class="part-head" id="kullanim-kisim">
+  <span class="k">Dördüncü Kısım</span>
+  <h2>Kullanım, Yol Haritası, Teklif<button class="anchor-btn" data-anchor="kullanim-kisim"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h2>
+</div>
+<div class="col">
+
+<section id="kullanim">
+<h3 class="sec"><span class="n">4.1</span>Gerçek Kullanım<button class="anchor-btn" data-anchor="kullanim"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h3>
+<p>Dört gerçek proje, dokümanın sonunda ayrıntılı ekler olarak sunulmuştur; her biri ihtiyaçla açılır, gerçek üretim kodundan parçalar içerir.</p>
+<ul class="glance">
+  <li><span class="n">A</span><a href="#ek-a">MeldSignal. Dış müşteri; RLS ve oturum değişkeni yükünden hesap başına veritabanına geçiş.</a></li>
+  <li><span class="n">B</span><a href="#ek-b">LeapMemory. Dört motor, iki dünya; TenantsDB'li ve TenantsDB'siz motorun aynı sistemde karşılaştırması.</a></li>
+  <li><span class="n">C</span><a href="#ek-c">ARK256. Taşıma mekanizmasının ürün özelliğine dönüşmesi; vault başına ayrılmış sunucu.</a></li>
+  <li><span class="n">D</span><a href="#ek-d">MeYou. Her şeyin başladığı yer; izolasyon veritabanı sınırında olduğu için ürünün ikiye bölünebilmesi.</a></li>
+</ul>
+<p>Değerlendiren ekiplere logo duvarı yerine doğrudan yol öneriyoruz: benchmark metodolojisi açıktır <a class="cite" href="#ref-22">[22]</a> ve dakikalar içinde deneme tenant'ı açılarak buradaki her iddia elle doğrulanabilir.</p>
+</section>
+
+<section id="kimler-icin">
+<h3 class="sec"><span class="n">4.2</span>Kimler İçin, Kimler İçin Değil<button class="anchor-btn" data-anchor="kimler-icin"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h3>
+<p>Bir altyapı kararının en sağlıklı hali, kime uymadığını da bilmektir. Aşağıdaki iki tablo o ayrımı yapar.</p>
+<table class="tbl">
+  <thead><tr><th>TenantsDB şu profiller için tasarlandı</th><th>Neden uygun</th></tr></thead>
+  <tbody>
+    <tr><td>Büyüyen B2B SaaS</td><td>Güvenlik anketlerinde izolasyon sorusu gelmeye başladıysa doğru zamandır; kurumsal sözleşmeler müşteri bazlı yedek, silme ve kanıt ister.</td></tr>
+    <tr><td>Kullanıcı başına veri taşıyan B2C ve şirket içi ürünler</td><td>Her kullanıcı bir kiracı olur; MeYou modeli (<a href="#ek-d">Ek D</a>). Şirket içi çok kullanıcılı sistemlerde de aynı model geçerlidir.</td></tr>
+    <tr><td>Yapay zeka ürünleri</td><td>Hafıza, doküman ve sohbet verisi hassastır; hem kişiler hem organizasyonlar kiracı olarak açılır. LeapMemory modeli (<a href="#ek-b">Ek B</a>).</td></tr>
+    <tr><td>Düzenlenen sektörlere satanlar</td><td>Finans, sağlık, insan kaynakları: müşteri bazlı ayrıştırma sözleşme ve mevzuat şartıdır; TCMB senaryosu <a href="#tcmb">Bölüm 3.2</a>'dedir.</td></tr>
+    <tr><td>Birden fazla motor kullananlar</td><td>Postgres artı Mongo artı Redis kullanan her ekip, çoklu motor yükünü (<a href="#problem-7">Bölüm 2.7</a>) tek API ile kapatır.</td></tr>
+  </tbody>
+</table>
+<table class="tbl bad">
+  <thead><tr><th>Şu profillere bugün gerekli değil</th><th>Neden değil</th></tr></thead>
+  <tbody>
+    <tr><td>Tek kiracılı iç araçlar</td><td>İzolasyon problemi yoksa çözümü de gerekmez.</td></tr>
+    <tr><td>Birkaç kullanıcılı erken prototipler</td><td>Paylaşımlı tek veritabanı o aşamada yeterlidir; ancak büyüme ihtimali varsa <a href="#problem-5">Bölüm 2.5</a>'teki taşınma tuzağı hatırlanmalıdır, erken başlamak sonradan taşınmaktan ucuzdur.</td></tr>
+    <tr><td>Raporlama ambarı ve toplu veri yükleme merkezli işler</td><td>İki somut sebep var. Birincisi, TenantsDB veriyi bilerek müşteri başına ayrı veritabanlarına böler; bütün müşterileri tek sorguda tarayan bir rapor ambarı kurmak bu modelin tam tersidir. İkincisi, milyonlarca satırı tek seferde yükleyen COPY yolu proxy üzerinde desteklenmez (<a href="#sorgular">Bölüm 3.3.3</a>). Uygulamanın günlük işlem trafiği için doğru araç budur; ambar işleri ClickHouse veya BigQuery gibi analitik motorlara aittir.</td></tr>
+  </tbody>
+</table>
+<p>Fiyat tarafında Starter'dan Scale'a planlar ve güncel rakamlar <a href="https://tenantsdb.com" rel="noopener">tenantsdb.com</a> üzerinde yayındadır; Enterprise ve BYOC fiyatı, kapsamla birlikte belirlenir: kuruluş sayısı, veri merkezi, destek seviyesi.</p>
+</section>
+
+<section id="dagitim">
+<h3 class="sec"><span class="n">4.3</span>Dağıtım Modelleri, BYOC ve Perde Arkası<button class="anchor-btn" data-anchor="dagitim"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h3>
+<h4 class="sub">4.3.1 · Bugünkü model: barındırılan hizmet</h4>
+<p>Bugün TenantsDB barındırılan hizmettir: L1 paylaşımlı altyapı Türkiye'dedir, ayrılmış L2 sunucular müşteri sözleşmesine göre açılır. Bu dokümandaki bütün rakamlar bu kurulumda ölçülmüştür.</p>
+<h4 class="sub" id="perde-arkasi">4.3.2 · Perde arkası: sistem nasıl çalışır<button class="anchor-btn" data-anchor="perde-arkasi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h4>
+<p>İstemci bağlantıları Almanya'daki edge sunucusuna gelir; edge, trafiği şifreli özel tünel üzerinden Türkiye'deki altyapıya taşır. Orada her veritabanı motorunun kendi proxy'si vardır ve bu proxy'ler kimlik, kapsam, rol ve limit kontrollerini yapıp bağlantıyı doğru tenant veritabanına indirir. PostgreSQL ve MySQL tarafında bağlantılar profesyonel pooler katmanından geçer; bu sayede binlerce istemci bağlantısı, veritabanı sunucusunda küçük bir gerçek bağlantı sayısına iner. İki izolasyon seviyesi vardır ve ikisinin farkı fizikseldir: L1'de tenant veritabanları güçlü ortak sunucularda yan yana ama ayrı veritabanları olarak durur; L2'de ise her tenant veritabanı, yalnızca o tenant için açılmış kendi sanal makinesinde koşar. VM-per-database dediğimiz model budur: L2'ye geçen müşterinin motoru, diskiyle ve kaynağıyla birlikte yalnızca ona aittir. Yedekler her gece otomatik alınır ve S3'e yazılır; taşıma işleri kuyruğa alınıp bağımsız işçiler tarafından yürütülür, sistemin kalbi olan kontrol veritabanı da yüksek erişilebilirlikli kurulumdadır.</p>
+<p>Platformun kendisi Kubernetes üstünde koşar. Proxy'ler ve API, çoğaltılmış servisler halinde çalışır; taşıma ve yedek işleri bir mesaj kuyruğuna yazılır ve bağımsız işçiler tarafından yürütülür, işçi sayısı yükle birlikte otomatik ölçeklenir. Kontrol veritabanı yüksek erişilebilirlikli bir PostgreSQL kümesidir; tek sunucu kaybı hizmeti durdurmaz. Güvenlik katmanları üst üste durur: istemciden edge'e kadar TLS, edge'de güvenlik duvarı, veri merkezleri arasında şifreli özel tünel, her bağlantıda API anahtarı doğrulaması, hız limitleme ve kaba kuvvet koruması, ve en altta rol yetkilerinin bizzat veritabanı motoru tarafından uygulanması. Proxy katmanı aşılsa bile motor, kimliğin yetkisini kendisi denetler.</p>
+
+<figure>
+<svg viewBox="0 0 860 340" role="img" aria-label="TenantsDB mimarisi">
+  <defs><marker id="ar3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#122220"/></marker></defs>
+  <g font-family="JetBrains Mono">
+    <rect x="20" y="30" width="130" height="52" rx="10" fill="#fff" stroke="#122220" stroke-width="1.5"/>
+    <text x="38" y="52" font-size="11.5" fill="#122220">İstemci</text><text x="38" y="70" font-size="9.5" fill="#4c5a57">app · psql · ORM</text>
+    <line x1="150" y1="56" x2="200" y2="56" stroke="#122220" stroke-width="1.5" marker-end="url(#ar3)"/>
+    <rect x="200" y="30" width="130" height="52" rx="10" fill="#fff" stroke="#122220" stroke-width="1.5"/>
+    <text x="218" y="52" font-size="11.5" fill="#122220">Edge · DE</text><text x="218" y="70" font-size="9.5" fill="#4c5a57">TLS sonlandırma</text>
+    <line x1="330" y1="56" x2="392" y2="56" stroke="#122220" stroke-width="1.5" stroke-dasharray="6 4" marker-end="url(#ar3)"/>
+    <text x="200" y="100" font-size="9.5" fill="#0b6b5d">→ şifreli tünel ile Türkiye'ye</text>
+    <rect x="392" y="18" width="448" height="80" rx="12" fill="#0d2523"/>
+    <text x="412" y="44" font-size="12" fill="#2fe0b0">Proxy Katmanı (motor başına)</text>
+    <text x="412" y="66" font-size="9.5" fill="#8fd8c6">PG · MySQL · Mongo · Redis</text>
+    <text x="412" y="86" font-size="9.5" fill="#8fd8c6">kimlik · kapsam · rol · limit → doğru tenant DB</text>
+    <line x1="560" y1="96" x2="560" y2="126" stroke="#122220" stroke-width="1.5" marker-end="url(#ar3)"/>
+    <rect x="392" y="126" width="448" height="42" rx="10" fill="#f1f4f2" stroke="#8a9490"/>
+    <text x="412" y="152" font-size="10.5" fill="#4c5a57">Pooler (PG · MySQL): binlerce istemci → az sayıda bağlantı</text>
+    <line x1="470" y1="168" x2="470" y2="198" stroke="#122220" stroke-width="1.5" marker-end="url(#ar3)"/>
+    <line x1="700" y1="168" x2="700" y2="198" stroke="#122220" stroke-width="1.5" marker-end="url(#ar3)"/>
+    <rect x="300" y="198" width="330" height="106" rx="12" fill="#fff" stroke="#122220" stroke-width="1.5"/>
+    <text x="318" y="222" font-size="11.5" fill="#122220" font-weight="700">L1 · Ortak sunucular</text>
+    <rect x="318" y="234" width="88" height="30" rx="7" fill="#e3efec" stroke="#0b6b5d"/><text x="330" y="253" font-size="10">db·A</text>
+    <rect x="414" y="234" width="88" height="30" rx="7" fill="#e3efec" stroke="#0b6b5d"/><text x="426" y="253" font-size="10">db·B</text>
+    <rect x="510" y="234" width="88" height="30" rx="7" fill="#e3efec" stroke="#0b6b5d"/><text x="522" y="253" font-size="10">db·C</text>
+    <text x="318" y="290" font-size="9.5" fill="#4c5a57">ayrı veritabanları, ortak güçlü donanım</text>
+    <rect x="650" y="198" width="190" height="106" rx="12" fill="#e3efec" stroke="#0b6b5d" stroke-width="1.8"/>
+    <text x="668" y="222" font-size="11.5" fill="#0b6b5d" font-weight="700">L2 · Tenant VM'leri</text>
+    <rect x="668" y="234" width="154" height="26" rx="7" fill="#fff" stroke="#0b6b5d"/><text x="680" y="251" font-size="9.5">VM → db·X (yalnız X)</text>
+    <rect x="668" y="266" width="154" height="26" rx="7" fill="#fff" stroke="#0b6b5d"/><text x="680" y="283" font-size="9.5">VM → db·Y (yalnız Y)</text>
+    <rect x="20" y="198" width="250" height="106" rx="12" fill="#f1f4f2" stroke="#8a9490"/>
+    <text x="38" y="222" font-size="11" fill="#122220" font-weight="700">Operasyon düzlemi</text>
+    <text x="38" y="244" font-size="9.5" fill="#4c5a57">gece yedekleri → S3</text>
+    <text x="38" y="262" font-size="9.5" fill="#4c5a57">taşıma işçileri (kuyruklu)</text>
+    <text x="38" y="280" font-size="9.5" fill="#4c5a57">kontrol DB: yüksek erişilebilirlik</text>
+  </g>
+</svg>
+<figcaption><span class="fn">Şekil 8</span>Sadeleştirilmiş üretim mimarisi: edge, tünel, motor başına proxy, pooler, L1 ortak sunucular ve L2'de VM-per-database.</figcaption>
+</figure>
+
+<h4 class="sub" id="byoc">4.3.3 · BYOC: kendi sunucunuzda<button class="anchor-btn" data-anchor="byoc"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h4>
+<p>Saha görüşmelerinde haklı bir talep dile geldi: birçok kurum böyle bir katmanı kendi sunucularında çalıştırmak ister. Mimari buna baştan uygun bölünmüştür ve yol haritasındaki adı BYOC'dir: veri düzlemi, yani proxy katmanı, motorlar ve bütün kiracı verisi müşterinin kendi donanımına kurulur; kontrol düzlemi, yani API, kayıt ve faturalama bizde kalır. Müşteri tarafına kurulan küçük bir agent, dışarı doğru tek yönlü mTLS bağlantıyla kontrol düzlemine kaydolur; içeri doğru hiçbir port açılmaz. Veri müşterinin sahasından çıkmaz; dışarı yalnızca sağlık ve kullanım sayıları akar, içeri yalnızca komut gelir.</p>
+
+<figure>
+<svg viewBox="0 0 860 230" role="img" aria-label="BYOC modeli">
+  <defs><marker id="ar4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#0b6b5d"/></marker></defs>
+  <rect x="20" y="30" width="400" height="170" rx="14" fill="#e3efec" stroke="#0b6b5d" stroke-width="1.8"/>
+  <text font-family="Inter" font-weight="700" font-size="13" x="40" y="58" fill="#0b6b5d">Müşteri sahası (kendi donanımı)</text>
+  <g font-family="JetBrains Mono" font-size="10.5" fill="#122220">
+    <rect x="40" y="74" width="110" height="34" rx="8" fill="#fff" stroke="#0b6b5d"/><text x="58" y="95">agent</text>
+    <rect x="162" y="74" width="110" height="34" rx="8" fill="#fff" stroke="#0b6b5d"/><text x="180" y="95">proxy'ler</text>
+    <rect x="284" y="74" width="110" height="34" rx="8" fill="#fff" stroke="#0b6b5d"/><text x="300" y="95">motorlar</text>
+    <rect x="40" y="120" width="354" height="60" rx="9" fill="#fff" stroke="#0b6b5d"/>
+    <text x="58" y="146" font-size="11">BÜTÜN KİRACI VERİSİ</text>
+    <text x="58" y="166" font-size="9.5" fill="#4c5a57">sahadan hiç çıkmaz · içeri açık port yok</text>
+  </g>
+  <path d="M420 90 C 490 90 500 90 560 90" stroke="#0b6b5d" stroke-width="2" fill="none" marker-end="url(#ar4)"/>
+  <text font-family="JetBrains Mono" font-size="10" x="432" y="76" fill="#0b6b5d">dışa doğru mTLS</text>
+  <text font-family="JetBrains Mono" font-size="9.5" x="432" y="118" fill="#4c5a57">dışarı: sağlık sinyali</text>
+  <text font-family="JetBrains Mono" font-size="9.5" x="432" y="134" fill="#4c5a57">içeri: yalnız komut</text>
+  <rect x="560" y="30" width="280" height="170" rx="14" fill="#0d2523"/>
+  <text font-family="Inter" font-weight="700" font-size="13" x="582" y="58" fill="#fff">Kontrol düzlemi (Binary Leap)</text>
+  <g font-family="JetBrains Mono" font-size="10.5" fill="#8fd8c6">
+    <rect x="582" y="76" width="236" height="30" rx="8" fill="rgba(47,224,176,.08)" stroke="rgba(47,224,176,.35)"/><text x="598" y="95">API · orkestrasyon</text>
+    <rect x="582" y="114" width="236" height="30" rx="8" fill="rgba(47,224,176,.08)" stroke="rgba(47,224,176,.35)"/><text x="598" y="133">kayıt · denetim izi</text>
+    <rect x="582" y="152" width="236" height="30" rx="8" fill="rgba(47,224,176,.08)" stroke="rgba(47,224,176,.35)"/><text x="598" y="171">faturalama</text>
+  </g>
+</svg>
+<figcaption><span class="fn">Şekil 9</span>BYOC: veri düzlemi müşteride, kontrol düzlemi Binary Leap'te; arada yalnızca dışa doğru tek yönlü mTLS.</figcaption>
+</figure>
+
+<p>Bu model iki kapıyı birden açar. Birincisi kurumsal kapı: verinin sahadan çıkmadığı kurulum, güvenlik ekiplerinin onay verebildiği kurulumdur. İkincisi düzenlenmiş kapı: <a href="#tcmb">Bölüm 3.2</a>'deki senaryoda paket, lisanslı sağlayıcının sertifikalı veri merkezine kurulur; BYOC'nin özel halidir. Açıkça belirtmek gerekir: BYOC bugün satılan bir ürün değil, tasarımı yapılmış bir yol haritası kalemidir ve ilk kurumsal sözleşmeyle birlikte devreye alınacaktır. Performans rakamlarının müşteri donanımında yeniden ölçülmesi gerekeceği de şimdiden not edilmelidir.</p>
+</section>
+
+<section id="sinirlar">
+<h3 class="sec"><span class="n">4.4</span>Sınırlar<button class="anchor-btn" data-anchor="sinirlar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h3>
+<p>Bu bölümde ürünün bugünkü sınırlarını olduğu gibi paylaşıyoruz. Entity Framework Core, kablo protokolü gereği standart Npgsql sağlayıcısıyla çalışır ancak test edilmiş örnek içeren ayrı doküman bölümü henüz yayında değildir; kısa vadeli iştir. Üretim referans listesi bugün tek dış müşteridir; vaka çalışmaları bu dokümanla yayına girmektedir. COPY protokolü proxy üzerinden desteklenmez. Noktasal geri dönüş yalnızca L2 sunucularda geçerlidir. BYOC yol haritasındadır, bugün satılmaz. TCMB tarafında durum şudur: ödeme kuruluşlarına bu hizmeti doğrudan TenantsDB veremez, çünkü mevzuat hizmeti verenin TCMB uygunluk sürecinden geçmiş lisanslı bir sağlayıcı olmasını şart koşar. TenantsDB o sağlayıcının altında çalışan teknik katmandır (<a href="#tcmb">Bölüm 3.2</a>). Ayrıca paylaşımlı yapıya her yeni ödeme kuruluşu eklendiğinde, sağlayıcının Merkez Bankasına önceden bildirim yapıp onay alması gerekir; bu süreç bizim değil, sağlayıcının takvimindedir.</p>
+</section>
+
+<section id="teklif">
+<h3 class="sec"><span class="n">4.5</span>Sonuç<button class="anchor-btn" data-anchor="teklif"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h3>
+<p>Bu dokümanda yedi problem, hepsi dış kaynaklarıyla birlikte tanımlandı. Ortak noktaları şu: paylaşımlı tablo modelinde izolasyon, uygulama kodunun her satırda doğru davranmasına bağlıdır. Tek hatanın etki alanı bütün müşterilerdir.</p>
+<p>Veritabanı başına kiracı modeli bu bağı koparır; sınır koda değil, veritabanının kendisine çekilir. Model yeni değildir, bulut sağlayıcılarının kendi mimari dokümanlarında en güçlü izolasyon seçeneği olarak tanımlıdır ve Türkiye'de finans mevzuatının işaret ettiği yön de budur. Tek engeli operasyon yüküydü: yüzlerce veritabanını açmak, şemasını dağıtmak, yedeklemek, taşımak. TenantsDB'nin yaptığı iş bu yükü kaldırmaktır.</p>
+<p>Bu dokümandaki her iddia ölçülebilir ya da denenebilir haldedir: benchmark metodolojisi açıktır, kayıtlar gerçek koşulardan alınmıştır ve dakikalar içinde açılan bir deneme kiracısıyla hepsi elle doğrulanabilir. Eksik WHERE'li sorguyu kendiniz yazın, yanlış kimlikle bağlanmayı kendiniz deneyin.</p>
+</section>
+
+<section id="sozluk">
+<h3 class="sec"><span class="n">4.6</span>Sözlük<button class="anchor-btn" data-anchor="sozluk"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h3>
+<p>Dokümanda geçen teknik terimlerin kısa karşılıkları.</p>
+<table class="tbl">
+  <thead><tr><th>Terim</th><th>Anlamı</th></tr></thead>
+  <tbody>
+    <tr><td>Kiracı (tenant)</td><td>Platformda izole veritabanı seti açılan birim: bir müşteri şirket, bir kullanıcı veya bir organizasyon olabilir.</td></tr>
+    <tr><td>Blueprint</td><td>Sürümlenmiş şema tanımı; her kiracının veritabanı bu tanımdan açılır ve güncellenir.</td></tr>
+    <tr><td>Workspace</td><td>Şemanın tasarlandığı çalışma alanı; buradaki her DDL yeni bir blueprint sürümü olur.</td></tr>
+    <tr><td>L1</td><td>Paylaşımlı altyapı: her kiracının veritabanı ayrı, sunucu güçlü ve ortak.</td></tr>
+    <tr><td>L2</td><td>Ayrılmış altyapı: kiracının veritabanı yalnızca onun için açılmış sanal makinede koşar (VM-per-database).</td></tr>
+    <tr><td>Proxy</td><td>Motorun kendi protokolünü konuşan ara katman; kimlik, kapsam, rol ve limit kontrollerini yapar.</td></tr>
+    <tr><td>Pooler</td><td>Bağlantı havuzlayıcı; binlerce istemci bağlantısını az sayıda gerçek veritabanı bağlantısına indirir.</td></tr>
+    <tr><td>DDL</td><td>Şema değiştiren SQL komutları (CREATE, ALTER, DROP); tenant bağlantısında bilinçli olarak engellidir.</td></tr>
+    <tr><td>RLS</td><td>Row-Level Security; PostgreSQL'de satır bazlı erişim filtresi (<a href="#problem-6">Bölüm 2.6</a>).</td></tr>
+    <tr><td>BYOC</td><td>Bring Your Own Cloud; veri düzleminin müşterinin kendi donanımına kurulduğu dağıtım modeli (<a href="#byoc">Bölüm 4.3.3</a>).</td></tr>
+    <tr><td>Vault</td><td>ARK256'da şifreli dosya kasası; her vault ayrı bir L2 kiracısıdır (<a href="#ek-c">Ek C</a>).</td></tr>
+  </tbody>
+</table>
+</section>
+
+<section id="kaynakca">
+<h3 class="sec"><span class="n">5</span>Kaynakça<button class="anchor-btn" data-anchor="kaynakca"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h3>
+<ol class="refs">
+  <li id="ref-1">Microsoft Learn, Tenancy models for a multitenant solution, Azure Architecture Center. <a href="https://learn.microsoft.com/en-us/azure/architecture/guide/multitenant/considerations/tenancy-models" rel="noopener">learn.microsoft.com/…/tenancy-models</a></li>
+  <li id="ref-2">AWS, Silo, Pool, and Bridge Models; Silo isolation; Pool isolation. SaaS Lens, AWS Well-Architected Framework. <a href="https://docs.aws.amazon.com/wellarchitected/latest/saas-lens/silo-pool-and-bridge-models.html" rel="noopener">docs.aws.amazon.com/…/silo-pool-and-bridge-models</a></li>
+  <li id="ref-3">Microsoft Learn, Multitenant SaaS database tenancy patterns, Azure SQL Database. <a href="https://learn.microsoft.com/en-us/azure/azure-sql/database/saas-tenancy-app-design-patterns" rel="noopener">learn.microsoft.com/…/saas-tenancy-app-design-patterns</a></li>
+  <li id="ref-4">OWASP Top 10:2021, A01 Broken Access Control. <a href="https://owasp.org/Top10/2021/A01_2021-Broken_Access_Control" rel="noopener">owasp.org/Top10/2021/A01</a></li>
+  <li id="ref-5">OWASP Cheat Sheet Series, Multi Tenant Security. <a href="https://cheatsheetseries.owasp.org/cheatsheets/Multi_Tenant_Security_Cheat_Sheet.html" rel="noopener">cheatsheetseries.owasp.org/…/Multi_Tenant_Security</a></li>
+  <li id="ref-6">AWS APN Blog, Importance and Impact of Compliance for SaaS Solutions on AWS. <a href="https://aws.amazon.com/blogs/apn/importance-and-impact-of-compliance-for-saas-solutions-on-aws" rel="noopener">aws.amazon.com/blogs/apn/…</a></li>
+  <li id="ref-7">Salesforce, What is Hyperforce. <a href="https://salesforce.com/platform/what-is-hyperforce" rel="noopener">salesforce.com/platform/what-is-hyperforce</a></li>
+  <li id="ref-8">Wiz Research, ExtraReplica: cross-account database vulnerability in Azure PostgreSQL, 2022. <a href="https://wiz.io/blog/wiz-research-discovers-extrareplica-cross-account-database-vulnerability-in-azure-postgresql" rel="noopener">wiz.io/blog/…extrareplica…</a></li>
+  <li id="ref-9">Wiz Research, ChaosDB: How we hacked thousands of Azure customers' databases, 2021. <a href="https://wiz.io/blog/chaosdb-how-we-hacked-thousands-of-azure-customers-databases" rel="noopener">wiz.io/blog/chaosdb…</a></li>
+  <li id="ref-10">TCMB, Ödeme ve Elektronik Para Kuruluşlarının Bilgi Sistemleri Tebliği, Resmî Gazete 31676, 1 Aralık 2021, Madde 16/7; ve Topluluk Bulutu Uygunluk Rehberi, Sürüm 1.3, Şubat 2025. <a href="https://tcmb.gov.tr" rel="noopener">tcmb.gov.tr</a></li>
+  <li id="ref-11">BDDK, Bankaların Bilgi Sistemleri ve Elektronik Bankacılık Hizmetleri Hakkında Yönetmelik, 15 Mart 2020.</li>
+  <li id="ref-12">IBM, Cost of a Data Breach Report 2025. <a href="https://ibm.com/reports/data-breach" rel="noopener">ibm.com/reports/data-breach</a></li>
+  <li id="ref-13">UpGuard, By Design: How Default Permissions on Microsoft Power Apps Exposed Millions, 2021. <a href="https://upguard.com/breaches/power-apps" rel="noopener">upguard.com/breaches/power-apps</a></li>
+  <li id="ref-14">KrebsOnSecurity, Many Public Salesforce Sites are Leaking Private Data, Nisan 2023. <a href="https://krebsonsecurity.com/2023/04/many-public-salesforce-sites-are-leaking-private-data" rel="noopener">krebsonsecurity.com/2023/04/…</a></li>
+  <li id="ref-15">CVE-2026-30956, OneUptime, kiracı izolasyonunun istemci başlığı ile atlatılması. advisories.gitlab.com</li>
+  <li id="ref-16">CVE-2025-25282, RAGFlow, kiracılar arası IDOR erişimi.</li>
+  <li id="ref-17">Microsoft Learn, Noisy Neighbor antipattern, Azure Architecture Center. <a href="https://learn.microsoft.com/en-us/azure/architecture/antipatterns/noisy-neighbor/noisy-neighbor" rel="noopener">learn.microsoft.com/…/noisy-neighbor</a></li>
+  <li id="ref-18">6698 sayılı Kişisel Verilerin Korunması Kanunu, Madde 7.</li>
+  <li id="ref-19">Regulation (EU) 2016/679 (GDPR), Article 17, EUR-Lex.</li>
+  <li id="ref-20">PostgreSQL Documentation, Row Security Policies; CVE-2024-10976; CVE-2025-8713. <a href="https://postgresql.org/docs/current/ddl-rowsecurity.html" rel="noopener">postgresql.org/docs/current/ddl-rowsecurity</a></li>
+  <li id="ref-21">TenantsDB Dokümantasyonu: Overview, Connections, PostgreSQL Connection Guide, CLI Reference. <a href="https://docs.tenantsdb.com" rel="noopener">docs.tenantsdb.com</a></li>
+  <li id="ref-22">TenantsDB yayınlanmış benchmark sonuçları, 2026: 100 eşzamanlı tenant, 3.926 QPS, 12,81 ms p50, 62,08 ms p95, adalet 1,6x, sıfır hata; gürültülü komşu testi 9 tenant × 45 yazıcı, L1'de 17 ms altı; proxy ek maliyeti +1,41 ms p50.</li>
+  <li id="ref-23">Martin Fowler, Polyglot Persistence, 2011. <a href="https://martinfowler.com/bliki/PolyglotPersistence.html" rel="noopener">martinfowler.com/bliki/PolyglotPersistence</a></li>
+  <li id="ref-24">PostgreSQL Documentation, Database Roles; MongoDB Manual, Role-Based Access Control; Redis Documentation, ACL.</li>
+</ol>
+</section>
+</div>
+
+<!-- ═══════════ EKLER ═══════════ -->
+<div class="col">
+
+<section id="ek-a">
+<div class="case-head"><span class="k">Ek A · Vaka Çalışması</span>
+<h3>MeldSignal: Dış Müşterinin Gözünden<button class="anchor-btn" data-anchor="ek-a"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h3>
+<p>İlk ödeme yapan dış müşteri · Python/FastAPI · hesap başına veritabanı</p></div>
+
+<h4 class="sub">İhtiyaç: TenantsDB neden gerekliydi</h4>
+<p>MeldSignal, Birleşik Krallık merkezli, çok hesaplı bir sinyal yönetim platformudur ve TenantsDB'nin ilk ödeme yapan müşterisidir. Kurucu ekibin derdi klasikti: her müşteri hesabının verisi ayrı durmalı, ama küçük bir ekip ne kendi Postgres filosunu işletmek ne de paylaşımlı tablolarda satır düzeyinde güvenlik (RLS) ve her istekte oturum değişkeni disiplini taşımak istiyordu. <a href="#problem-6">Bölüm 2.6</a>'da anlatılan RLS yükü, bu ekibin somut gündemiydi.</p>
+<h4 class="sub">Kurulum</h4>
+<p>Backend Python 3.12+ üzerinde FastAPI; ORM olarak SQLAlchemy 2.0 async, sürücü asyncpg, şema göçleri Alembic ile. Yani <a href="#teknik">Bölüm 3.3</a>'teki iddianın canlı hali: standart Python veritabanı yığını, TenantsDB'ye özel hiçbir kütüphane olmadan. Her müşteri hesabı, meldsignal_account blueprint'inden açılmış kendi veritabanında yaşar; hesap veritabanları TenantsDB paylaşımlı altyapısında koşar ve hesap başına otomatik yedekler üretimde canlıdır.</p>
+<h4 class="sub">Kod tarafı</h4>
+<p>Bağlantı katmanı iki havuzludur: ortak işler için kontrol veritabanı, hesap verisi için hesap başına veritabanı. Üretim kodundan, kimlikler arındırılmış halde:</p>
+<div class="codewrap"><span class="lang">python</span><button class="copy-btn">Kopyala</button><pre><code class="lang-py">def tenant_dsn(tenant_name: str) -&gt; str:
+    # Hesap başına bir veritabanı: meldsignal_account__{tenant_name}
+    database = f"{settings.tenantsdb_account_blueprint}__{tenant_name}"
+    return _as_asyncpg_dsn(
+        f"postgresql://&lt;APP_ID&gt;:&lt;APP_SECRET&gt;"
+        f"@{settings.tenantsdb_pg_host}:5432/{database}"
+    )
+
+# Motor ve session fabrikaları tenant başına önbelleklenir; süreç
+# dokunduğu her hesap için tek bir bağlantı havuzu tutar.
+def tenant_session_maker(tenant_name: str):
+    maker = _tenant_session_makers.get(tenant_name)
+    if maker is None:
+        eng = _make_engine(tenant_dsn(tenant_name))
+        maker = async_sessionmaker(eng, class_=AsyncSession,
+                                   expire_on_commit=False)
+        _tenant_session_makers[tenant_name] = maker
+    return maker</code></pre></div>
+<p>Uygulama kodunda hesap ayrımı bundan ibarettir: doğru veritabanı adına bağlan. Sorgu katmanında hesap filtresi, RLS politikası veya oturum değişkeni yoktur.</p>
+<p>Bir kurulum tercihini de açıkça belirtelim: MeldSignal, hesap veritabanlarına tek bir uygulama kimliğiyle bağlanmayı seçmiştir; hesaptan hesaba değişen yalnızca veritabanı adıdır. Ekibin kendi ifadesiyle, izolasyonu sağlayan şey bağlantının kendisidir: kimlik hangi veritabanına bağlandıysa yalnızca onu görür. Platform, isteyen ekip için hesap başına ayrı kimlik ve şifre de sunar; bu dokümandaki LeapMemory ve ARK256 vakaları o modeli kullanır. İki model de geçerlidir ve seçim ekibin tehdit modeline aittir.</p>
+<h4 class="sub">Operasyon</h4>
+<p>Üretim hayatından bir olay: bağlantı havuzlama katmanında bir pool_mode yapılandırma uyumsuzluğu yaşandı, teşhis edildi ve platform tarafında düzeltildi. Kayda geçmesinin sebebi şu: sorun tek müşterinin kurulumunda görünür oldu, tek müşterinin bağlantı davranışı üzerinden ayıklandı ve diğer hiçbir kiracıya dokunmadı. Paylaşımlı tabloda aynı sınıf sorun, kimin yükünün kimi etkilediği sorusuyla başlar; burada o soru hiç doğmadı.</p>
+<h4 class="sub">Sonuç</h4>
+<blockquote><p>"TenantsDB'ye geçtikten sonra satır düzeyinde güvenlikle (RLS) ve her istekte oturum değişkeni ayarlamakla uğraşmayı bıraktık; hesap sınırı artık bağlantının kendisi."</p></blockquote>
+<p>Dört vaka içinde bu, tek dış müşteri vakasıdır ve tam bu yüzden en değerlisidir: buradaki deneyim ürünü geliştiren ekibin değil, ürünü kullanan müşterinin deneyimidir.</p>
+</section>
+
+<section id="ek-b">
+<div class="case-head"><span class="k">Ek B · Vaka Çalışması</span>
+<h3>LeapMemory: Dört Motor, İki Dünya<button class="anchor-btn" data-anchor="ek-b"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h3>
+<p>Yapay zeka hafıza API'si · Mongo + Redis TenantsDB'de, Arango dışarıda · canlı kıyas</p></div>
+
+<h4 class="sub">İhtiyaç: TenantsDB neden gerekliydi</h4>
+<p>LeapMemory, yapay zeka uygulamalarına kalıcı hafıza sunan bir API'dir. Her müşteri hesabı bir kiracıdır ve her kiracının hafızası dört ayrı veritabanı motorunda yaşar: konuşmaların birebir kaydı MongoDB'de, varlık grafı ArangoDB'de, arama indeksi Elasticsearch'te, tanıma önbelleği Redis'te. Hafıza ürününde izolasyon pazarlık konusu değildir: bir müşterinin hafızası başka müşterinin sorgusuna asla karışmamalıdır.</p>
+<p>TenantsDB olmadan bu, dört motorun her birinde ayrı ayrı kurulacak bir izolasyon ve yaşam döngüsü katmanı demekti: kiracı başına provisioning, kimlik üretimi, bağlantı yönetimi, silme. Dört motor, dört ayrı güvenlik modeli, dört ayrı hata yüzeyi. LeapMemory bu katmanı iki motor için TenantsDB'den hazır aldı, iki motor için kendisi taşıdı. Bu yüzden bu vaka özeldir: aynı sistemin içinde iki yaklaşım yan yana ölçülür.</p>
+<h4 class="sub">Kurulum</h4>
+<p>MongoDB ve Redis, TenantsDB üzerindedir. İki blueprint tanımlıdır: verbatim (Mongo) ve uer (Redis). ArangoDB ve Elasticsearch, TenantsDB dışında, paylaşımlı cluster'larda koşar ve kiracı ayrımını LeapMemory'nin kendi kodu yönetir.</p>
+<h4 class="sub">Kod tarafı: TenantsDB dünyası</h4>
+<p>Yeni bir müşteri kaydolduğunda iki motor tek API çağrısıyla açılır. Üretim kodundan:</p>
+<div class="codewrap"><span class="lang">python</span><button class="copy-btn">Kopyala</button><pre><code class="lang-py">async def provision_tenant(self, tenant_id: str) -&gt; TenantInfo:
+    """Create a TDB tenant with verbatim (Mongo) + uer (Redis) databases.
+    Single API call creates both."""
+    response = await self._client.post("/tenants", json={
+        "tenant_id": tenant_id,
+        "databases": [
+            {"blueprint": "verbatim", "isolation_level": 1},
+            {"blueprint": "uer", "isolation_level": 1},
+        ],
+    })</code></pre></div>
+<p>Dönen cevapta iki bağlantı adresi vardır ve uygulamanın veri katmanı bu adreslerle standart sürücüleri kullanır; özel SDK yoktur. Mongo tarafında sınıfın sözleşmesi tek cümledir: "Connection URI must already point at the tenant's database." Kodda kiracı filtresi diye bir kavram yoktur, çünkü bağlantı zaten yalnızca o kiracının veritabanına gider. Redis tarafında ise Redis dünyasının klasik yükü olan anahtar önekleme (key prefixing) tümüyle yoktur; dosyanın kendi ifadesiyle: "No key namespacing needed at the LM layer; TDB enforces tenant boundary at connection level."</p>
+<p>Silme de aynı sadeliktedir: müşteri hesabı kapanınca iki motordaki veri, tek delete_tenant çağrısıyla, bütün olarak gider.</p>
+<h4 class="sub">Kod tarafı: TenantsDB dışı dünya</h4>
+<p>Arango tarafında aynı işlerin el yapımı halini yine LeapMemory'nin kendi kodu taşır. init_tenant_db fonksiyonu kiracı başına veritabanını, dört koleksiyonu, indeksleri ve graf tanımını kurar; drop_tenant_db siler; tenant_db_exists kontrol eder. Yani TenantsDB'nin ürün olarak yaptığı yaşam döngüsü, burada uygulama kodu olarak yazılmış ve bakımı sürdürülen bir katmandır.</p>
+<p>Fark yalnızca emek değil, güvenliktir. Arango istemcisi tüm cluster'a tek admin kimliğiyle bağlanır ve her kiracı işlemi bu admin şifresiyle döner; izolasyon, uygulamanın her çağrıda doğru veritabanı adını (lm_&lt;tenant_id&gt;) üretmesine emanettir. TenantsDB tarafında ise her kiracının kendi dar kimliği vardır ve yanlış hedefe bağlantı el sıkışmada reddedilir. Tek bir Arango admin şifresi bütün kiracı graflarını açar; TenantsDB tarafında eşdeğer bir tek anahtar yoktur.</p>
+<h4 class="sub">Sonuç</h4>
+<p>Aynı ekipte, aynı üründe: TenantsDB üstündeki iki motor rutindir, açılış tek çağrı, silme tek çağrı, kimlikler dar. TenantsDB dışındaki motor sürekli özel ilgi ister: el yapımı yaşam döngüsü kodu, admin kimliği, adlandırma disiplini. <a href="#problem-7">Bölüm 2.7</a>'deki iddianın ölçülmüş hali budur.</p>
+</section>
+
+<section id="ek-c">
+<div class="case-head"><span class="k">Ek C · Vaka Çalışması</span>
+<h3>ARK256: Taşıma Mekanizması Ürün Özelliği Olunca<button class="anchor-btn" data-anchor="ek-c"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h3>
+<p>Sıfır bilgi şifreli depolama · vault başına L2 sanal makine · saatte bir bölge rotasyonu</p></div>
+
+<h4 class="sub">İhtiyaç: TenantsDB neden gerekliydi</h4>
+<p>ARK256, sıfır bilgi ilkesiyle çalışan şifreli dosya kasası ürünüdür; üründeki adıyla vault. Ayırt edici vaadi sitesinde yazar: dosyalar cihazda şifrelenir ve hiç sabit durmaz; her vault 1 ile 6 saat arasında yeni bir veri merkezine taşınır, erişim kesilmez. İkinci vaat da oradadır: her vault, fiziksel olarak yalnızca kendine ait bir alanda tutulur.</p>
+<p>Bu iki vaadin altyapı karşılığı ağırdır. Vault başına ayrı, yalnızca o vault'a ayrılmış bir sunucu; ve günde 4 ile 24 kez, vault başına, bölgeler arası canlı taşıma. TenantsDB olmadan bu, çok bölgeli sunucu provisioning'i, veritabanı kurulumu, kimlik üretimi, veri kopyalama ve söküm işlerinin tamamını kapsayan bir iç platform demekti. TenantsDB ile aynı iş, rotasyon motorunun içindeki beş API çağrısına iner: CreateTenant (bölge parametresiyle), WaitForTenant, ConnString, DeleteTenantHard, ListTenants. ARK256 bu haliyle, TenantsDB'nin taşıma ve provisioning yeteneğinin bir güvenlik ürününe dönüşmüş halidir.</p>
+<h4 class="sub">Kurulum</h4>
+<p>Her vault bir TenantsDB kiracısıdır ve L2 seviyesinde, yani yalnızca kendisi için açılmış bir sanal makinede, seçilmiş bir bölgede koşar. Phantom kademesinde vault üç parçaya bölünür ve üç parça üç ayrı bölgede üç ayrı kiracı olarak yaşar.</p>
+<h4 class="sub">Kod tarafı: satın almadan vault'a</h4>
+<p>Ödeme onaylanınca vault arka planda açılır. Phantom'da üç parça önce arka arkaya create edilir, sonra birlikte beklenir; üretim kodundaki yorum sebebini söyler: TenantsDB kiracıları eşzamanlı boot eder, üç kurulum yaklaşık tek kurulum süresine iner.</p>
+<div class="codewrap"><span class="lang">go</span><button class="copy-btn">Kopyala</button><pre><code class="lang-go">// Create all chunk tenants first, then wait for them together.
+// TDB boots tenants concurrently, so the three shards provision
+// in parallel (~one boot) instead of serially (~three boots).
+for i := range v.Chunks {
+    h.tdbClient.CreateTenant(ctx, v.Chunks[i].TenantID, h.blueprint, 2, v.Chunks[i].Region)
+}
+for i := range v.Chunks {
+    h.tdbClient.WaitForTenant(ctx, v.Chunks[i].TenantID)
+}</code></pre></div>
+<h4 class="sub">Kod tarafı: rotasyon</h4>
+<p>Rotasyon motoru dakikada bir uyanır, süresi gelen vault'ları bulur ve her birini şu sırayla taşır: yeni bölgede yeni kiracı aç, hazır olmasını bekle, şifreli veriyi akış halinde kopyala, kontrol düzlemindeki işaretçiyi yeni kiracıya çevir, devam eden yüklemelerin bitmesini bekleyip aradaki farkı kopyala, eski kiracıyı en son sil.</p>
+<div class="codewrap"><span class="lang">go</span><button class="copy-btn">Kopyala</button><pre><code class="lang-go">nextRegion := e.pickNextRegion(v.CurrentRegion)
+e.tdbClient.CreateTenant(ctx, newTenantID, e.blueprint, 2, nextRegion)
+e.tdbClient.WaitForTenant(ctx, newTenantID)
+handlers.CopyAllVaultFiles(ctx, srcConn, dstConn, v.VaultID)
+e.store.UpdateVaultRotation(ctx, v.VaultID, nextRegion, newTenantID, nextRotation)
+e.tdbClient.DeleteTenantHard(oldTenantID)</code></pre></div>
+<p>Sıralama bilinçlidir: işaretçi eski kiracı silinmeden önce döner, bu yüzden her adımdaki başarısızlık güvenli tarafa düşer. En kötü sonuç sahipsiz bir kiracıdır; motorun orphan temizliği, TenantsDB'nin ListTenants çıktısını tek doğru kaynak kabul edip kontrol düzlemiyle karşılaştırır ve hiçbir vault'un referans vermediği kiracıları siler. Altyapı ile kayıt defteri her dakika mutabakata çekilir.</p>
+<h4 class="sub">Operasyon: yaşanmış bir olay</h4>
+<p>Lansman öncesi gerçek bir hata bulundu: vault açılışında kiracı önce açılıyor, vault kaydı sonra yazılıyordu. Orphan temizliği, henüz kaydı yazılmamış kiracıyı sahipsiz sanıp checkout ortasında silebiliyordu. Çözüm sıralamayı çevirmek oldu: önce vault kaydı "provisioning" durumuyla yazılır, kiracı doğduğu andan itibaren sahiplidir; açılış başarısız olursa kayıt "failed" olur ve ödeme otomatik iade edilir. Bu olay, kontrol düzlemi ile altyapı mutabakatının neden kayıt-önce çalışmak zorunda olduğunu gösterir; bu yüzden vaka metnine alınmıştır.</p>
+<h4 class="sub">Sonuç</h4>
+<p>ARK256'nın pazarlama sayfasındaki iki satır, TenantsDB'nin iki yeteneğinin doğrudan çevirisidir. "Isolation: Physical (per vault)" satırı, vault başına ayrılmış sunucu modelidir. "Data location: Rotates 1-6h" satırı, bölge parametreli kiracı açma ve hızlı söküm döngüsüdür. Bu ürün, bu altyapı katmanı hazır olmasaydı bu biçimde var olamazdı; olacaksa da önce kendi iç platformunu aylarca yazmak zorunda kalırdı.</p>
+</section>
+
+<section id="ek-d">
+<div class="case-head"><span class="k">Ek D · Vaka Çalışması</span>
+<h3>MeYou: Her Şeyin Başladığı Yer<button class="anchor-btn" data-anchor="ek-d"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg></button></h3>
+<p>Kalıcı hafızalı yapay zeka arkadaşı · kullanıcı başına kiracı · TenantsDB'nin doğum yeri</p></div>
+
+<h4 class="sub">İhtiyaç: TenantsDB neden gerekliydi</h4>
+<p>MeYou, kalıcı hafızalı bir yapay zeka arkadaşıdır: kullanıcıyı, köpeğini, taşınma planını aylar sonra da hatırlar. Böyle bir ürünün vaadi tek cümledir: senin hafızan yalnızca senindir. Bir kullanıcının anıları başka kullanıcının sohbetine sızarsa ürüne duyulan güven o gün biter.</p>
+<p>Bu vaat, kullanıcı başına izolasyonu ilk günden zorunlu kıldı. Ve tam bu ihtiyaç, TenantsDB'nin yapılma sebebidir: MeYou, TenantsDB'nin ilk müşterisi değil, TenantsDB'nin doğum yeridir. Her MeYou kullanıcısı bir TenantsDB kiracısıdır; sohbet kayıtları ve oturum verisi kullanıcıya özel Mongo'da, sıcak önbellek kullanıcıya özel Redis'te, konu ve profil durumu TenantsDB Postgres'te yaşar. Hiçbir koleksiyonda user_id filtresi güvenlik görevi taşımaz, çünkü bağlantı zaten tek kullanıcının veritabanına gider.</p>
+<h4 class="sub">Beklenmeyen kazanç: ürün ikiye bölünebildi</h4>
+<p>Yıllar içinde MeYou'nun hafıza altsistemi kendi başına bir ürün olacak kadar derinleşti: varlık grafı, hibrit arama, kalıcı hatırlama. Karar verildi ve hafıza katmanı dışarı alınarak LeapMemory doğdu; bugün bağımsız bir API olarak satılıyor ve MeYou onun ilk tüketicisi olarak API'ye geçiyor. Hafıza olmayan her şey, kişilik kartları, sosyal graf, hatırlatıcılar, MeYou'da kalıyor.</p>
+<p>Bu ayrıştırmanın mümkün olması tesadüf değildir. Hafıza verisi paylaşımlı tablolarda milyonlarca satır halinde dursaydı, LeapMemory'yi çıkarmak her tablodan kullanıcı satırlarını ayıklayan, aylarca süren bir göç projesi olurdu; <a href="#problem-5">Bölüm 2.5</a>'te anlatılan taşınma tuzağının ta kendisi. Veri baştan kiracı sınırında durduğu için ayrıştırma, veritabanlarının sahipliğini bir üründen ötekine devretmek kadar temiz kaldı. Fiziksel izolasyon burada yalnızca güvenlik olarak değil, ürün stratejisi esnekliği olarak da karşılık verdi: iyi çizilmiş veri sınırı, şirketin ürün sınırını yeniden çizebilmesini sağladı.</p>
+<h4 class="sub">Zincirin bugünkü hali</h4>
+<p>Bugün zincir üç halkadır ve hepsi aynı katmanın üstündedir. MeYou kullanıcı deneyimini taşır. LeapMemory hafızayı taşır. TenantsDB ikisinin altında kiracı izolasyonunu taşır. MeYou'nun bir kullanıcısı, farkında olmadan hem LeapMemory'nin bir kiracısı hem TenantsDB'nin bir kiracısıdır; ve her katman, altındakinin izolasyonunu yeniden icat etmek zorunda kalmamıştır.</p>
+<h4 class="sub">Sonuç</h4>
+<p>Dört vakanın en kısası ama en temel olanı budur: TenantsDB, soyut bir pazar analizi üzerine değil, bu ürünün somut ihtiyacı üzerine kuruldu. Önce dert vardı, sonra katman yazıldı, sonra katmanın kendisi ürün oldu. Bu dokümandaki her iddianın arkasında o sıra vardır.</p>
+</section>
+
+<section class="cta" id="deney">
+  <h2>Sunum değil, deney</h2>
+  <p>Dakikalar içinde deneme tenant'ı açın; eksik WHERE'li sorguyu kendiniz yazın, yanlış anahtarla bağlanmayı kendiniz deneyin, taşımayı kendiniz izleyin.</p>
+  <div class="cta-row">
+    <a class="btn pri" href="https://tenantsdb.com" rel="noopener">Deneme tenant'ı açın</a>
+    <a class="btn sec" href="https://calendar.app.google/XXoUfe2pBHCAvtMG9" rel="noopener">15 dakikalık demo randevusu</a>
+    <a class="btn sec" href="mailto:bl@binaryleap.eu?subject=TenantsDB%20demo%20paketi" rel="noopener">Demo paketini isteyin</a>
+  </div>
+  <p style="margin-top:1.2rem;font-size:.86rem">Değerlendirme yapan ekipler için hazır demo paketi de vardır: tek Python dosyası, tek komut, yaklaşık üç dakikada dört motorda 40 izole veritabanı açar, izolasyonu ve şema dağıtımını canlı gösterir, ardından her şeyi temizler. Paket, kişiye özel API anahtarıyla e-postayla gönderilir.</p>
+</section>
+</div>
+</div><!-- /content -->
+<button class="toc-fab" id="tocFab" type="button">İçindekiler</button>
+<div class="backdrop" id="backdrop"></div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Bu rapor <b>Binary Leap OÜ</b> adına Can Nuhoğlu tarafından hazırlanmıştır ve izinle paylaşılır.</span>
+    <span>© 2026 TenantsDB · <a href="https://docs.tenantsdb.com" rel="noopener">docs.tenantsdb.com</a></span>
+  </div>
+</footer>
+
+<script>
+(function(){
+  // Drawer başlığına logoyu klonla
+  var heroLogo = document.querySelector('.brand-logo'), tb = document.getElementById('tocBrand');
+  if(heroLogo && tb){ tb.appendChild(heroLogo.cloneNode(true)); }
+  // TOC drawer (mobile)
+  var fab = document.getElementById('tocFab'), bd = document.getElementById('backdrop');
+  function closeToc(){ document.body.classList.remove('toc-open'); }
+  if(fab){ fab.addEventListener('click', function(){ document.body.classList.toggle('toc-open'); }); }
+  if(bd){ bd.addEventListener('click', closeToc); }
+  document.querySelectorAll('nav.toc a').forEach(function(a){ a.addEventListener('click', closeToc); });
+  // Anchor copy buttons
+  document.querySelectorAll('.anchor-btn').forEach(function(btn){
+    btn.addEventListener('click', function(e){
+      e.preventDefault();
+      var a = btn.getAttribute('data-anchor');
+      var url = location.origin + location.pathname + '#' + a;
+      (navigator.clipboard ? navigator.clipboard.writeText(url) : Promise.reject()).then(function(){
+        btn.classList.add('done');
+        var old = btn.innerHTML;
+        btn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" style="width:15px;height:15px"><path d="M5 13l4 4L19 7"/></svg>';
+        setTimeout(function(){ btn.innerHTML = old; btn.classList.remove('done'); }, 1400);
+      }).catch(function(){ location.hash = a; });
+    });
+  });
+  // Code copy buttons
+  document.querySelectorAll('.copy-btn').forEach(function(btn){
+    btn.addEventListener('click', function(){
+      var pre = btn.parentElement.querySelector('pre');
+      var txt = pre.innerText;
+      (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(function(){
+        btn.textContent = 'Kopyalandı ✓';
+        setTimeout(function(){ btn.textContent = 'Kopyala'; }, 1400);
+      });
+    });
+  });
+  // Minimal syntax highlight
+  var rules = {
+    'lang-py':  [[/(#.*)$/gm,'c'],[/("""[\s\S]*?"""|"[^"\n]*"|'[^'\n]*')/g,'s'],[/\b(def|async|await|return|if|is|None|import|from|for|in|class|self)\b/g,'k']],
+    'lang-go':  [[/(\/\/.*)$/gm,'c'],[/("[^"\n]*")/g,'s'],[/\b(func|for|range|if|err|return|var|nil)\b/g,'k']],
+    'lang-js':  [[/(\/\/.*)$/gm,'c'],[/('[^'\n]*'|"[^"\n]*")/g,'s'],[/\b(const|require|new|true|false)\b/g,'k']],
+    'lang-sql': [[/(--.*)$/gm,'c'],[/('[^'\n]*')/g,'s'],[/\b(WITH|AS|SELECT|FROM|GROUP BY|ORDER BY|JOIN|ON|OVER|DESC|sum|lag|date_trunc)\b/g,'k']],
+    'lang-ini': [[/^([\w.\-]+)(?==)/gm,'k'],[/(=.*)$/gm,'s']],
+    'lang-sh':  [[/^(tdb)\b/gm,'k'],[/(--[\w-]+)/g,'s']]
+  };
+  document.querySelectorAll('pre code').forEach(function(code){
+    var cls = Array.from(code.classList).find(function(c){return rules[c];});
+    if(!cls) return;
+    var html = code.innerHTML;
+    rules[cls].forEach(function(r){
+      html = html.replace(r[0], function(m){ return '<span class="'+r[1]+'">'+m+'</span>'; });
+    });
+    code.innerHTML = html;
+  });
+})();
+</script>
+</body>
+</html>
